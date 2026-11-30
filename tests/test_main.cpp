@@ -401,7 +401,7 @@ void testThreadedRun() {
 void testConsoleScreen() {
     std::cout << "console screen\n";
     std::istringstream in("initialize\nscreen -r nobody\nscreen -s demo\nprocess-smi\nfoo\nexit\n"
-                          "screen -s demo\nscheduler-stop\nscheduler-start\nscheduler-start\nexit\n");
+                          "screen -s demo\nscheduler-stop\nscheduler-start\nscheduler-test\nexit\n");
     std::ostringstream out;
     Console console(in, out);
     console.run();
@@ -414,7 +414,7 @@ void testConsoleScreen() {
     check(text.find("not recognized inside a process screen") != std::string::npos, "unknown screen command");
     check(text.find("Process demo already exists.") != std::string::npos, "duplicate screen -s");
     check(text.find("Scheduler is not generating processes.") != std::string::npos, "stop before start");
-    check(text.find("Scheduler is already generating processes.") != std::string::npos, "double start");
+    check(text.find("Scheduler is already generating processes.") != std::string::npos, "double start (scheduler-test alias)");
 }
 
 void testUnloadReload() {

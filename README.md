@@ -154,7 +154,7 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 | `screen -s <name>` | Create a process and open its screen |
 | `screen -r <name>` | Re-open the screen of a process that has not finished |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
-| `scheduler-start` | Start generating processes (`p01`, `p02`, …) |
+| `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
 | `scheduler-stop` | Stop generating processes |
 | `report-util` | Save the `screen -ls` report to `csopesy-log.txt` (next to the loaded `config.txt`) |
 | `clear` | Clear the screen |

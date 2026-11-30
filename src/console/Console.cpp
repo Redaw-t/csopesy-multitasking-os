@@ -39,6 +39,7 @@ void Console::registerCommands() {
     commands_["screen"] = {[this](Args a) { cmdScreen(a); }, true,
                            "screen -s <process name> | screen -r <process name> | screen -ls"};
     commands_["scheduler-start"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-start"};
+    commands_["scheduler-test"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-test"};
     commands_["scheduler-stop"] = {[this](Args a) { cmdSchedulerStop(a); }, true, "scheduler-stop"};
     commands_["report-util"] = {[this](Args a) { cmdReportUtil(a); }, true, "report-util"};
 }
@@ -160,7 +161,7 @@ void Console::cmdHelp(const std::vector<std::string>& /*args*/) {
     out_ << "  screen -s <process name>   Create a process and attach to its screen\n";
     out_ << "  screen -r <process name>   Re-attach to a running process\n";
     out_ << "  screen -ls                 Show CPU utilization and process list\n";
-    out_ << "  scheduler-start            Start generating dummy processes\n";
+    out_ << "  scheduler-start            Start generating dummy processes (alias: scheduler-test)\n";
     out_ << "  scheduler-stop             Stop generating dummy processes\n";
     out_ << "  report-util                Save CPU utilization report to csopesy-log.txt\n";
     out_ << "  clear                      Clear the screen\n";
