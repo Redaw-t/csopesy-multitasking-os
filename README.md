@@ -1,7 +1,8 @@
-# CSOPESY Emulator: Process Scheduler and CLI
+# CSOPESY Emulator: Multitasking OS
 
 A command-line OS emulator with a multi-core CPU scheduler (FCFS and Round Robin),
-a `screen`-style process multiplexer, and CPU utilization reports.
+a `screen`-style process multiplexer, demand-paged memory with a backing store,
+and CPU / memory reports (`screen -ls`, `process-smi`, `vmstat`).
 
 ## Group Members
 
@@ -25,6 +26,7 @@ a `screen`-style process multiplexer, and CPU utilization reports.
 | [docs/technical-report/03-command-interpreter-implementation.md](docs/technical-report/03-command-interpreter-implementation.md) | Detailed: command interpreter implementation |
 | [docs/technical-report/04-process-representation.md](docs/technical-report/04-process-representation.md) | Detailed: process representation |
 | [docs/technical-report/05-scheduler-implementation.md](docs/technical-report/05-scheduler-implementation.md) | Detailed: scheduler implementation |
+| [docs/technical-report/06-memory-management.md](docs/technical-report/06-memory-management.md) | Detailed: memory representation, demand paging and the backing store |
 
 ---
 
@@ -44,6 +46,8 @@ Then inside the emulator:
 root:\> initialize
 root:\> scheduler-start
 root:\> screen -ls
+root:\> process-smi
+root:\> vmstat
 root:\> exit
 ```
 
@@ -99,7 +103,7 @@ If `g++` is not found, add `C:\msys64\ucrt64\bin` to your PATH
 **2. Go to the project folder**
 
 ```bat
-cd "C:\path\to\m01"
+cd "C:\path\to\csopesy-multitasking-os"
 ```
 
 **3. Build, using either option**
@@ -116,7 +120,7 @@ Without Ninja, use `-G "MinGW Makefiles"` instead (requires `mingw32-make`).
 *Option B: g++ only, no CMake*
 
 ```bat
-g++ -std=c++17 -O2 -Isrc src/*.cpp src/config/*.cpp src/console/*.cpp src/process/*.cpp src/report/*.cpp src/scheduler/*.cpp src/util/*.cpp -static-libgcc -static-libstdc++ -pthread -o csopesy.exe
+g++ -std=c++17 -O2 -Isrc src/*.cpp src/config/*.cpp src/console/*.cpp src/memory/*.cpp src/process/*.cpp src/report/*.cpp src/scheduler/*.cpp src/util/*.cpp -static-libgcc -static-libstdc++ -pthread -o csopesy.exe
 ```
 
 **4. Run**
@@ -158,6 +162,8 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 | `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
 | `scheduler-stop` | Stop generating processes |
 | `report-util` | Save the `screen -ls` report to `csopesy-log.txt` (next to the loaded `config.txt`) |
+| `process-smi` | CPU utilization, memory used / total, memory utilization, and the memory each process holds in frames |
+| `vmstat` | Total / used / free memory, active / inactive processes, idle / active / total CPU ticks, pages paged in / out |
 | `clear` | Clear the screen |
 | `help` | List commands |
 | `exit` | Quit the emulator |
@@ -244,35 +250,55 @@ later declarations are ignored). An address outside the process's memory shuts t
 with a memory access violation.
 "Lines of code" counts the instructions a process actually executes, with `FOR` loops unrolled.
 
-### Memory Use
+### Memory Management (Demand Paging)
 
-A process's instructions are generated from a random seed the first time it gets a core,
-and released whenever it leaves the core (sleep, preemption, or finish). When it returns,
-the same program is rebuilt from the seed and execution continues exactly where it stopped,
-so thousands of waiting processes use very little memory.
+- Physical memory is `max-overall-mem` bytes split into frames of `mem-per-frame` bytes.
+  A page is the same size as a frame.
+- Each process has its own address space `[0, size)`. Bytes `0x00 – 0x3F` are its symbol table;
+  `READ` / `WRITE` may use any address whose 2 bytes fit inside the space.
+- Pages get a frame only when first touched, and only while the process holds a CPU core.
+  Touching a page that isn't in a frame is a **page fault**: the instruction does not run,
+  the page is loaded from the backing store (or zero-filled the first time), and the
+  instruction is restarted on the next tick. All pages an instruction needs are brought in
+  by one fault.
+- When no frame is free, the page loaded longest ago is evicted (**FIFO**) to the backing store.
+- The backing store is **`csopesy-backing-store.txt`** next to `config.txt`: a hex dump of every
+  page currently paged out, refreshed every 10 ticks. A process's pages and frames are
+  released when it finishes or is shut down.
+- `vmstat` counts a core-tick as active when the core holds a process (running, busy-waiting
+  or paging) and idle otherwise.
+
+### Program Storage
+
+A process's instructions are not stored in emulated memory. Generated programs are built from
+a random seed the first time the process gets a core, and released whenever it leaves the core
+(sleep, preemption, or finish). When it returns, the same program is rebuilt from the seed and
+execution continues exactly where it stopped, so thousands of waiting processes use very little
+host memory.
 
 ---
 
 ## Project Structure
 
 ```text
-m01/
+csopesy-multitasking-os/
 ├── CMakeLists.txt
 ├── config.txt
 ├── README.md
+├── README.txt                    Names, how to build and run, entry point
 ├── CONTRIBUTING.md               Workflow, code style, threading rules
 ├── docs/
 │   └── technical-report/         Technical report
 │       ├── summary.md            Condensed slide content
-│       └── 01-…05-*.md           Detailed write-up of each section
+│       └── 01-…06-*.md           Detailed write-up of each section
 ├── src/
 │   ├── main.cpp                  Entry point
 │   ├── config/                   config.txt parsing and validation
 │   ├── console/                  Main menu, screen sessions, command parsing, header
 │   ├── memory/                   Demand paging memory manager and backing store
-│   ├── process/                  Process, instructions, random instruction generator
+│   ├── process/                  Process, instructions, instruction generator and parser
 │   ├── scheduler/                CPU clock, cores, FCFS / RR scheduling
-│   ├── report/                   screen -ls / report-util output
+│   ├── report/                   screen -ls / report-util, process-smi and vmstat output
 │   └── util/                     Time and path helpers
 └── tests/
     └── test_main.cpp             Unit tests

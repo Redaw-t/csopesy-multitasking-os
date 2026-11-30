@@ -27,8 +27,8 @@ building, running and configuration.
 - Write the message as an instruction, saying what the change does:
   `Fix utilization report when cores are idle`, not `fixed stuff`.
 - Keep commits small, and only commit code that builds.
-- Don't commit build output: `build/`, `cmake-build-*/`, `.idea/`, `.vscode/`, `*.exe` and
-  `csopesy-log.txt` are already in `.gitignore`.
+- Don't commit build output: `build/`, `cmake-build-*/`, `.idea/`, `.vscode/`, `*.exe`,
+  `csopesy-log.txt` and `csopesy-backing-store.txt` are already in `.gitignore`.
 
 ### Before Merging
 
@@ -46,9 +46,10 @@ building, running and configuration.
 |--------|------------------|
 | `src/console/` | Main menu, command dispatch, `screen` sessions, header/banner (`AppInfo.h`) |
 | `src/config/` | Reading and validating `config.txt` |
-| `src/process/` | `Process`, the instruction set, the random instruction generator |
+| `src/memory/` | `MemoryManager`: frames, page tables, FIFO replacement, backing store |
+| `src/process/` | `Process`, the instruction set, the random instruction generator, the `screen -c` parser |
 | `src/scheduler/` | CPU clock, core threads, ready/sleeping queues, FCFS and RR |
-| `src/report/` | Text for `screen -ls` and `report-util` |
+| `src/report/` | Text for `screen -ls`, `report-util`, `process-smi` and `vmstat` |
 | `src/util/` | Time formatting and executable-path helpers |
 | `tests/` | Unit tests (`test_main.cpp`) |
 
@@ -92,6 +93,9 @@ same time. To keep it free of data races:
   `Process` accessors. Never reach into scheduler internals from the console.
 - Don't call a `Scheduler` method while holding a `Process` lock, so a lock-order deadlock
   can't happen.
+- **`MemoryManager`** guards everything with its own mutex and never calls back into a
+  `Process` or the `Scheduler`. It is always the last lock taken: `Process` → `MemoryManager`
+  (while executing) and `Scheduler` → `MemoryManager` (reports, flushing the backing store).
 - Don't print from scheduler or core threads. PRINT instructions go into the process log,
   and the console decides when to show it.
 
@@ -116,10 +120,12 @@ same time. To keep it free of data races:
 ### Adding an instruction type
 
 1. Add the opcode to `OpCode` and a factory function in `src/process/Instruction.h`.
-2. Handle it in `Instruction::toString()` and in `Process::execute()`.
+2. Handle it in `Instruction::toString()`, `Process::execute()` and `Process::prepareLocked()`
+   (list every address it touches, so its pages are brought in before it changes anything).
 3. Decide whether the random generator should emit it (`ProgramBuilder` in
    `InstructionGenerator.cpp`). Keep generation deterministic for a given seed, because
    programs are rebuilt from their seed after preemption.
+4. Add it to `InstructionParser::parseOne()` if `screen -c` should accept it.
 
 ---
 
