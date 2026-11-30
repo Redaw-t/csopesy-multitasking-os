@@ -1,0 +1,244 @@
+#include "memory/MemoryManager.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#include <sstream>
+
+namespace {
+
+constexpr uint64_t kBytesPerLine = 16;
+
+std::string hex(uint64_t value, int width) {
+    std::ostringstream out;
+    out << "0x" << std::uppercase << std::hex << std::setw(width) << std::setfill('0') << value;
+    return out.str();
+}
+
+}  // namespace
+
+MemoryManager::MemoryManager(uint64_t totalBytes, uint64_t frameBytes, std::string backingStorePath)
+    : frameBytes_(std::max<uint64_t>(frameBytes, 1)),
+      backingStorePath_(std::move(backingStorePath)),
+      physical_(totalBytes, 0),
+      frames_(std::max<uint64_t>(totalBytes / frameBytes_, 1)) {}
+
+void MemoryManager::addProcess(uint32_t pid, const std::string& name, uint64_t sizeBytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Space space;
+    space.name = name;
+    space.sizeBytes = sizeBytes;
+    space.frameOf.assign((sizeBytes + frameBytes_ - 1) / frameBytes_, kNoFrame);
+    spaces_[pid] = std::move(space);
+}
+
+void MemoryManager::removeProcess(uint32_t pid) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = spaces_.find(pid);
+    if (it == spaces_.end()) {
+        return;
+    }
+    for (const int64_t frame : it->second.frameOf) {
+        if (frame != kNoFrame) {
+            frames_[static_cast<std::size_t>(frame)] = Frame{};
+            loadOrder_.erase(std::find(loadOrder_.begin(), loadOrder_.end(), static_cast<std::size_t>(frame)));
+        }
+    }
+    for (auto page = store_.begin(); page != store_.end();) {
+        if (page->first.first == pid) {
+            page = store_.erase(page);
+            storeDirty_ = true;
+        } else {
+            ++page;
+        }
+    }
+    spaces_.erase(it);
+}
+
+MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Space* space = nullptr;
+    const Access access = prepareLocked(pid, address, space);
+    if (access != Access::Ok) {
+        return access;
+    }
+    const uint16_t low = byteLocked(pid, *space, address);
+    const uint16_t high = byteLocked(pid, *space, address + 1);
+    value = static_cast<uint16_t>(low | (high << 8));
+    return Access::Ok;
+}
+
+MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Space* space = nullptr;
+    const Access access = prepareLocked(pid, address, space);
+    if (access != Access::Ok) {
+        return access;
+    }
+    byteLocked(pid, *space, address) = static_cast<uint8_t>(value & 0xFF);
+    byteLocked(pid, *space, address + 1) = static_cast<uint8_t>(value >> 8);
+    return Access::Ok;
+}
+
+MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, uint64_t address, Space*& space) {
+    const auto it = spaces_.find(pid);
+    if (it == spaces_.end() || address >= it->second.sizeBytes || it->second.sizeBytes - address < 2) {
+        return Access::Violation;
+    }
+    space = &it->second;
+
+    std::vector<uint64_t> needed = {address / frameBytes_};
+    if ((address + 1) / frameBytes_ != needed[0]) {
+        needed.push_back((address + 1) / frameBytes_);  // the value straddles two pages
+    }
+    std::vector<uint64_t> missing;
+    for (const uint64_t page : needed) {
+        if (space->frameOf[page] == kNoFrame) {
+            missing.push_back(page);
+        }
+    }
+    if (missing.empty()) {
+        return Access::Ok;
+    }
+    // With a single frame, both pages of a straddling value can never be resident together;
+    // once one of them is in, byteLocked() swaps the other in as the bytes are touched.
+    if (frames_.size() < needed.size() && missing.size() < needed.size()) {
+        return Access::Ok;
+    }
+    for (const uint64_t page : missing) {
+        pageInLocked(pid, *space, page, needed);
+    }
+    return Access::PageFault;
+}
+
+void MemoryManager::pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep) {
+    const std::size_t frame = takeFrameLocked(pid, keep);
+    uint8_t* bytes = physical_.data() + frame * frameBytes_;
+    const auto stored = store_.find(PageKey{pid, page});
+    if (stored != store_.end()) {
+        std::copy(stored->second.begin(), stored->second.end(), bytes);
+        store_.erase(stored);
+        storeDirty_ = true;
+    } else {
+        std::fill(bytes, bytes + frameBytes_, 0);  // never written: uninitialized memory reads 0
+    }
+    frames_[frame] = Frame{true, pid, page};
+    loadOrder_.push_back(frame);
+    space.frameOf[page] = static_cast<int64_t>(frame);
+    ++pagedIn_;
+}
+
+std::size_t MemoryManager::takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) {
+    for (std::size_t i = 0; i < frames_.size(); ++i) {
+        if (!frames_[i].used) {
+            return i;
+        }
+    }
+    // FIFO: evict the page loaded longest ago, skipping pages the faulting access itself needs.
+    std::size_t victim = loadOrder_.front();
+    for (const std::size_t frame : loadOrder_) {
+        const Frame& f = frames_[frame];
+        if (f.pid != pid || std::find(keep.begin(), keep.end(), f.page) == keep.end()) {
+            victim = frame;
+            break;
+        }
+    }
+    evictLocked(victim);
+    return victim;
+}
+
+void MemoryManager::evictLocked(std::size_t frame) {
+    Frame& f = frames_[frame];
+    const uint8_t* bytes = physical_.data() + frame * frameBytes_;
+    store_[PageKey{f.pid, f.page}].assign(bytes, bytes + frameBytes_);
+    storeDirty_ = true;
+    spaces_.at(f.pid).frameOf[f.page] = kNoFrame;
+    loadOrder_.erase(std::find(loadOrder_.begin(), loadOrder_.end(), frame));
+    f = Frame{};
+    ++pagedOut_;
+}
+
+uint8_t& MemoryManager::byteLocked(uint32_t pid, Space& space, uint64_t address) {
+    const uint64_t page = address / frameBytes_;
+    if (space.frameOf[page] == kNoFrame) {
+        pageInLocked(pid, space, page, {page});  // only in the single-frame case, see prepareLocked()
+    }
+    const auto frame = static_cast<uint64_t>(space.frameOf[page]);
+    return physical_[frame * frameBytes_ + address % frameBytes_];
+}
+
+void MemoryManager::flushBackingStore() {
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!storeDirty_ || backingStorePath_.empty()) {
+            return;
+        }
+        storeDirty_ = false;
+
+        std::ostringstream out;
+        out << "CSOPESY backing store\n";
+        out << "Page size: " << frameBytes_ << " bytes | Pages stored: " << store_.size() << "\n";
+        for (const auto& [key, bytes] : store_) {
+            const auto space = spaces_.find(key.first);
+            const std::string name = space == spaces_.end() ? "?" : space->second.name;
+            const uint64_t base = key.second * frameBytes_;
+            out << "\n[" << name << " | pid " << key.first << " | page " << key.second << " | "
+                << hex(base, 4) << " - " << hex(base + frameBytes_ - 1, 4) << "]\n";
+            if (std::all_of(bytes.begin(), bytes.end(), [](uint8_t b) { return b == 0; })) {
+                out << "(all zero)\n";
+                continue;
+            }
+            for (uint64_t row = 0; row < bytes.size(); row += kBytesPerLine) {
+                out << hex(base + row, 4) << ":";
+                for (uint64_t i = row; i < row + kBytesPerLine && i < bytes.size(); ++i) {
+                    out << ' ' << std::uppercase << std::hex << std::setw(2) << std::setfill('0')
+                        << static_cast<int>(bytes[i]);
+                }
+                out << std::dec << "\n";
+            }
+        }
+        text = out.str();
+    }
+    std::ofstream file(backingStorePath_, std::ios::out | std::ios::trunc);
+    file << text;
+}
+
+MemoryStats MemoryManager::stats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    MemoryStats s;
+    s.totalBytes = physical_.size();
+    s.frameBytes = frameBytes_;
+    s.totalFrames = frames_.size();
+    s.usedFrames = loadOrder_.size();
+    s.usedBytes = std::min<uint64_t>(s.usedFrames * frameBytes_, s.totalBytes);
+    s.freeBytes = s.totalBytes - s.usedBytes;
+    s.pagedIn = pagedIn_;
+    s.pagedOut = pagedOut_;
+    return s;
+}
+
+std::vector<ProcessMemory> MemoryManager::processes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<ProcessMemory> list;
+    for (const auto& [pid, space] : spaces_) {
+        ProcessMemory pm;
+        pm.pid = pid;
+        pm.name = space.name;
+        pm.sizeBytes = space.sizeBytes;
+        for (const int64_t frame : space.frameOf) {
+            if (frame != kNoFrame) {
+                pm.residentBytes += frameBytes_;
+            }
+        }
+        list.push_back(std::move(pm));
+    }
+    std::sort(list.begin(), list.end(), [](const ProcessMemory& a, const ProcessMemory& b) { return a.pid < b.pid; });
+    return list;
+}
+
+bool MemoryManager::isResident(uint32_t pid, uint64_t page) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = spaces_.find(pid);
+    return it != spaces_.end() && page < it->second.frameOf.size() && it->second.frameOf[page] != kNoFrame;
+}

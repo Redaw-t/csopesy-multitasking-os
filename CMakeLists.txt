@@ -16,6 +16,7 @@ add_library(emulator_core STATIC
     src/config/Config.cpp
     src/console/CommandParser.cpp
     src/console/Console.cpp
+    src/memory/MemoryManager.cpp
     src/process/Instruction.cpp
     src/process/InstructionGenerator.cpp
     src/process/Process.cpp

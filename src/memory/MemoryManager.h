@@ -1,0 +1,115 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+// Totals for vmstat / process-smi.
+struct MemoryStats {
+    uint64_t totalBytes = 0;
+    uint64_t usedBytes = 0;  // frames holding a page, times the frame size
+    uint64_t freeBytes = 0;
+    uint64_t frameBytes = 0;
+    uint64_t totalFrames = 0;
+    uint64_t usedFrames = 0;
+    uint64_t pagedIn = 0;
+    uint64_t pagedOut = 0;
+};
+
+// One process's share of memory.
+struct ProcessMemory {
+    uint32_t pid = 0;
+    std::string name;
+    uint64_t sizeBytes = 0;      // its whole address space
+    uint64_t residentBytes = 0;  // pages currently in frames, times the frame size
+};
+
+// Demand-paged physical memory shared by all processes.
+//
+// Physical memory is max-overall-mem bytes split into frames of mem-per-frame bytes; a page is
+// the same size as a frame. A process's address space [0, size) is split into pages that get a
+// frame only when first touched. A touch on a page that is not in a frame is a page fault: the
+// page is loaded from the backing store (or zero-filled if it was never written out) into a free
+// frame, evicting the oldest loaded page (FIFO) to the backing store when none is free. The
+// faulting access is not performed; the caller retries it, as the instruction is restarted.
+//
+// The backing store is kept in memory and mirrored to a text file by flushBackingStore().
+// All public methods are thread-safe.
+class MemoryManager {
+public:
+    enum class Access {
+        Ok,         // the value was read / written
+        PageFault,  // a page was brought in; retry the access
+        Violation,  // the address is outside the process's address space
+    };
+
+    // backingStorePath may be empty to keep the backing store in memory only.
+    MemoryManager(uint64_t totalBytes, uint64_t frameBytes, std::string backingStorePath = "");
+
+    MemoryManager(const MemoryManager&) = delete;
+    MemoryManager& operator=(const MemoryManager&) = delete;
+
+    // Gives a process an address space of sizeBytes. No frames are used until it is touched.
+    void addProcess(uint32_t pid, const std::string& name, uint64_t sizeBytes);
+    // Frees the process's frames and drops its pages from the backing store.
+    void removeProcess(uint32_t pid);
+
+    // Reads / writes a little-endian uint16 at a byte address of the process.
+    Access read16(uint32_t pid, uint64_t address, uint16_t& value);
+    Access write16(uint32_t pid, uint64_t address, uint16_t value);
+
+    // Rewrites the backing store file if any page was paged out or dropped since the last flush.
+    void flushBackingStore();
+    const std::string& backingStorePath() const { return backingStorePath_; }
+
+    MemoryStats stats() const;
+    std::vector<ProcessMemory> processes() const;  // ordered by pid
+    bool isResident(uint32_t pid, uint64_t page) const;
+
+    uint64_t frameBytes() const { return frameBytes_; }
+    uint64_t totalFrames() const { return frames_.size(); }
+
+private:
+    static constexpr int64_t kNoFrame = -1;
+
+    struct Space {
+        std::string name;
+        uint64_t sizeBytes = 0;
+        std::vector<int64_t> frameOf;  // per page: frame index or kNoFrame
+    };
+
+    struct Frame {
+        bool used = false;
+        uint32_t pid = 0;
+        uint64_t page = 0;
+    };
+
+    using PageKey = std::pair<uint32_t, uint64_t>;  // (pid, page)
+
+    // Checks the bytes [address, address + 2) and pages in whatever is missing.
+    // Returns Ok only when every byte is resident.
+    Access prepareLocked(uint32_t pid, uint64_t address, Space*& space);
+    void pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep);
+    std::size_t takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep);
+    void evictLocked(std::size_t frame);
+    uint8_t& byteLocked(uint32_t pid, Space& space, uint64_t address);
+    void writeFileLocked();
+
+    const uint64_t frameBytes_;
+    const std::string backingStorePath_;
+
+    mutable std::mutex mutex_;
+    std::vector<uint8_t> physical_;
+    std::vector<Frame> frames_;
+    std::deque<std::size_t> loadOrder_;  // used frames, oldest load first
+    std::unordered_map<uint32_t, Space> spaces_;
+    std::map<PageKey, std::vector<uint8_t>> store_;  // pages paged out to the backing store
+    bool storeDirty_ = true;
+    uint64_t pagedIn_ = 0;
+    uint64_t pagedOut_ = 0;
+};

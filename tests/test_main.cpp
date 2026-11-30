@@ -3,6 +3,7 @@
 // Run the "csopesy_tests" target; it exits with a non-zero code if any check fails.
 
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -14,6 +15,7 @@
 #include "config/Config.h"
 #include "console/CommandParser.h"
 #include "console/Console.h"
+#include "memory/MemoryManager.h"
 #include "process/Instruction.h"
 #include "process/InstructionGenerator.h"
 #include "process/Process.h"
@@ -525,6 +527,85 @@ void testFastShutdown() {
     check(elapsed < std::chrono::milliseconds(500), "shutdown does not wait out a long tick");
 }
 
+void testMemoryAccess() {
+    std::cout << "memory: access\n";
+    MemoryManager mem(1024, 64);
+    mem.addProcess(1, "a", 256);
+    uint16_t value = 99;
+    check(mem.read16(1, 0x80, value) == MemoryManager::Access::PageFault, "first touch is a page fault");
+    check(mem.isResident(1, 2) && value == 99, "faulting access brings the page in but does not run");
+    check(mem.read16(1, 0x80, value) == MemoryManager::Access::Ok && value == 0, "uninitialized memory reads 0");
+    check(mem.write16(1, 0x80, 42) == MemoryManager::Access::Ok, "write to a resident page");
+    check(mem.read16(1, 0x80, value) == MemoryManager::Access::Ok && value == 42, "read back what was written");
+    check(mem.write16(1, 0xFE, 7) == MemoryManager::Access::PageFault, "last valid address faults in");
+    check(mem.write16(1, 0xFE, 7) == MemoryManager::Access::Ok, "last valid address (size - 2) is writable");
+    check(mem.write16(1, 0xFF, 7) == MemoryManager::Access::Violation, "value past the end is a violation");
+    check(mem.read16(1, 0x1000, value) == MemoryManager::Access::Violation, "address outside the space");
+    check(mem.read16(2, 0, value) == MemoryManager::Access::Violation, "unknown process");
+
+    check(mem.write16(1, 0x3F, 0xABCD) == MemoryManager::Access::PageFault, "straddling value faults");
+    check(mem.isResident(1, 0) && mem.isResident(1, 1), "one fault brings in both pages it straddles");
+    check(mem.write16(1, 0x3F, 0xABCD) == MemoryManager::Access::Ok &&
+              mem.read16(1, 0x3F, value) == MemoryManager::Access::Ok && value == 0xABCD,
+          "straddling value round-trips");
+
+    const MemoryStats s = mem.stats();
+    check(s.totalBytes == 1024 && s.totalFrames == 16 && s.usedFrames == 4, "stats count frames");
+    check(s.usedBytes == 256 && s.freeBytes == 768 && s.pagedIn == 4 && s.pagedOut == 0, "stats count bytes");
+    mem.removeProcess(1);
+    check(mem.stats().usedFrames == 0 && mem.processes().empty(), "removing a process frees its frames");
+}
+
+void testMemoryPaging() {
+    std::cout << "memory: paging\n";
+    const std::string path = (std::filesystem::temp_directory_path() / "csopesy-test-backing-store.txt").string();
+    MemoryManager mem(128, 64, path);  // 2 frames
+    mem.addProcess(1, "a", 256);
+    mem.addProcess(2, "b", 64);
+    uint16_t value = 0;
+    auto touch = [&](uint32_t pid, uint64_t address, uint16_t v) {
+        mem.write16(pid, address, v);
+        return mem.write16(pid, address, v) == MemoryManager::Access::Ok;
+    };
+    check(touch(1, 0x00, 11) && touch(1, 0x40, 22), "two pages fill both frames");
+    check(touch(2, 0x10, 33), "third page evicts one");
+    check(!mem.isResident(1, 0) && mem.isResident(1, 1) && mem.isResident(2, 0), "FIFO evicts the oldest page");
+    check(mem.stats().pagedOut == 1, "eviction counted as a page out");
+
+    mem.flushBackingStore();
+    std::ifstream file(path);
+    std::stringstream contents;
+    contents << file.rdbuf();
+    check(contents.str().find("[a | pid 1 | page 0 | 0x0000 - 0x003F]") != std::string::npos &&
+              contents.str().find("0x0000: 0B 00") != std::string::npos,
+          "evicted page written to the backing store file");
+
+    check(mem.read16(1, 0x00, value) == MemoryManager::Access::PageFault, "evicted page faults again");
+    check(mem.read16(1, 0x00, value) == MemoryManager::Access::Ok && value == 11, "page restored from backing store");
+    check(!mem.isResident(1, 1), "FIFO evicted the next oldest page");
+    check(mem.read16(1, 0x40, value) == MemoryManager::Access::PageFault &&
+              mem.read16(1, 0x40, value) == MemoryManager::Access::Ok && value == 22,
+          "second page also survives a round trip");
+
+    mem.removeProcess(1);
+    mem.flushBackingStore();
+    std::ifstream after(path);
+    std::stringstream afterContents;
+    afterContents << after.rdbuf();
+    check(afterContents.str().find("pid 1") == std::string::npos, "finished process dropped from backing store");
+    file.close();
+    after.close();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+
+    MemoryManager one(64, 64);  // a single frame
+    one.addProcess(1, "s", 128);
+    check(one.write16(1, 0x3F, 0x1234) == MemoryManager::Access::PageFault, "single frame: first fault");
+    check(one.write16(1, 0x3F, 0x1234) == MemoryManager::Access::Ok, "single frame: straddling write completes");
+    check(one.read16(1, 0x3F, value) == MemoryManager::Access::Ok && value == 0x1234,
+          "single frame: straddling read completes");
+}
+
 void testConsoleGating() {
     std::cout << "console gating\n";
     std::istringstream in("screen -ls\nfoo\nexit\n");
@@ -557,6 +638,8 @@ int main() {
     testUnloadReload();
     testUtilizationReport();
     testFastShutdown();
+    testMemoryAccess();
+    testMemoryPaging();
     testConsoleGating();
     testConsoleScreen();
     testConsoleReport();

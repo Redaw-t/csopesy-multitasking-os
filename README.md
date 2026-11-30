@@ -263,6 +263,7 @@ m01/
 │   ├── main.cpp                  Entry point
 │   ├── config/                   config.txt parsing and validation
 │   ├── console/                  Main menu, screen sessions, command parsing, header
+│   ├── memory/                   Demand paging memory manager and backing store
 │   ├── process/                  Process, instructions, random instruction generator
 │   ├── scheduler/                CPU clock, cores, FCFS / RR scheduling
 │   ├── report/                   screen -ls / report-util output
