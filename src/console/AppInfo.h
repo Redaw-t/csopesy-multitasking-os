@@ -16,7 +16,7 @@ inline const std::vector<std::string>& developers() {
     return names;
 }
 
-inline const char* lastUpdated() { return "10-29-2026"; }
+inline const char* lastUpdated() { return "12-01-2026"; }
 
 inline const char* banner() {
     return R"(  ____ ____   ___  ____  _____ ______   __
