@@ -1,8 +1,12 @@
 #include "console/Console.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <optional>
+#include <random>
 #include <string>
 #include <system_error>
 
@@ -10,6 +14,7 @@
 #include "process/Process.h"
 #include "report/UtilizationReport.h"
 #include "scheduler/Scheduler.h"
+#include "util/TimeUtil.h"
 
 namespace fs = std::filesystem;
 
@@ -19,6 +24,16 @@ constexpr const char* kReportFileName = "csopesy-log.txt";
 constexpr const char* kBackingStoreFileName = "csopesy-backing-store.txt";
 constexpr const char* kPrompt = "root:\\> ";
 constexpr const char* kDivider = "------------------------------------------";
+
+// A process memory size: a power of 2 in [64, 65536] bytes, written in decimal.
+std::optional<uint64_t> parseMemorySize(const std::string& text) {
+    if (text.empty() || text.size() > 5 ||
+        !std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); })) {
+        return std::nullopt;
+    }
+    const uint64_t bytes = std::stoull(text);
+    return isValidMemorySize(bytes) ? std::optional<uint64_t>(bytes) : std::nullopt;
+}
 
 }  // namespace
 
@@ -38,7 +53,7 @@ void Console::registerCommands() {
     commands_["cls"] = {[this](Args a) { cmdClear(a); }, true, "cls"};
     commands_["help"] = {[this](Args a) { cmdHelp(a); }, false, "help"};
     commands_["screen"] = {[this](Args a) { cmdScreen(a); }, true,
-                           "screen -s <process name> | screen -r <process name> | screen -ls"};
+                           "screen -s <process name> <memory size> | screen -r <process name> | screen -ls"};
     commands_["scheduler-start"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-start"};
     commands_["scheduler-test"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-test"};
     commands_["scheduler-stop"] = {[this](Args a) { cmdSchedulerStop(a); }, true, "scheduler-stop"};
@@ -164,7 +179,8 @@ void Console::cmdClear(const std::vector<std::string>& /*args*/) {
 void Console::cmdHelp(const std::vector<std::string>& /*args*/) {
     out_ << "Available commands:\n";
     out_ << "  initialize                 Load config.txt (required before other commands)\n";
-    out_ << "  screen -s <process name>   Create a process and attach to its screen\n";
+    out_ << "  screen -s <process name> <memory size>\n";
+    out_ << "                             Create a process and attach to its screen\n";
     out_ << "  screen -r <process name>   Re-attach to a running process\n";
     out_ << "  screen -ls                 Show CPU utilization and process list\n";
     out_ << "  scheduler-start            Start generating dummy processes (alias: scheduler-test)\n";
@@ -190,13 +206,23 @@ void Console::cmdScreen(const std::vector<std::string>& args) {
         return;
     }
     if (flag == "-s" || flag == "-r") {
-        if (args.size() != 2) {
+        if (args.size() != 2 && !(flag == "-s" && args.size() == 3)) {
             out_ << usage;
             return;
         }
         const std::string& name = args[1];
         if (flag == "-s") {
-            const auto process = scheduler_->createProcess(name);
+            // Without a size, the memory is rolled like a generated process's.
+            uint64_t memorySize = 0;
+            if (args.size() == 3) {
+                const auto parsed = parseMemorySize(args[2]);
+                if (!parsed) {
+                    out_ << "invalid memory allocation\n";
+                    return;
+                }
+                memorySize = *parsed;
+            }
+            const auto process = scheduler_->createProcess(name, memorySize);
             if (!process) {
                 out_ << "Process " << name << " already exists. Use \"screen -r " << name
                      << "\" to attach to it.\n";
@@ -205,6 +231,14 @@ void Console::cmdScreen(const std::vector<std::string>& args) {
             attachScreen(process);
         } else {
             const auto process = scheduler_->findProcess(name);
+            if (process) {
+                if (const auto violation = process->violation()) {
+                    out_ << "Process " << name << " shut down due to memory access violation error that occurred at "
+                         << timeutil::formatClock(violation->when) << ". " << hexAddress(violation->address)
+                         << " invalid.\n";
+                    return;
+                }
+            }
             if (!process || process->isFinished()) {
                 out_ << "Process " << name << " not found.\n";
                 return;

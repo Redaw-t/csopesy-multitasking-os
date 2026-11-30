@@ -753,6 +753,27 @@ void testAccessViolation() {
           "READ / WRITE toString");
 }
 
+void testConsoleScreenMemory() {
+    std::cout << "console screen -s memory\n";
+    std::istringstream in("initialize\nscreen -s m1 100\nscreen -s m1 32\nscreen -s m1 131072\nscreen -s m1 abc\n"
+                          "screen -s m2 256\nexit\nscreen -s m3\nexit\nscreen -s m4 256 extra\nexit\n");
+    std::ostringstream out;
+    Console console(in, out);
+    console.run();
+    const std::string text = out.str();
+    std::size_t invalid = 0;
+    for (auto at = text.find("invalid memory allocation"); at != std::string::npos;
+         at = text.find("invalid memory allocation", at + 1)) {
+        ++invalid;
+    }
+    check(invalid == 4, "sizes that are not a power of 2 in [64, 65536] rejected");
+    check(text.find("Process name: m1") == std::string::npos, "no process made for an invalid size");
+    check(text.find("Process name: m2") != std::string::npos, "screen -s with a valid size attaches");
+    check(text.find("Process name: m3") != std::string::npos, "screen -s without a size still works");
+    check(text.find("Process name: m4") == std::string::npos && text.find("Usage: screen") != std::string::npos,
+          "extra arguments show usage");
+}
+
 void testConsoleGating() {
     std::cout << "console gating\n";
     std::istringstream in("screen -ls\nfoo\nexit\n");
@@ -792,6 +813,7 @@ int main() {
     testAccessViolation();
     testConsoleGating();
     testConsoleScreen();
+    testConsoleScreenMemory();
     testConsoleReport();
 
     std::cout << "\n" << (g_checks - g_failures) << "/" << g_checks << " checks passed\n";

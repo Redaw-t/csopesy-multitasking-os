@@ -31,6 +31,8 @@ std::string formatTimestamp(std::time_t when) { return format(when, "%m/%d/%Y %I
 
 std::string nowTimestamp() { return formatTimestamp(nowTime()); }
 
+std::string formatClock(std::time_t when) { return format(when, "%H:%M:%S"); }
+
 std::string todayDate() { return format(nowTime(), "%m-%d-%Y"); }
 
 }  // namespace timeutil

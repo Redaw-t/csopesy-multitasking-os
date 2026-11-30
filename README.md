@@ -151,8 +151,8 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 | Command | Description |
 |---------|-------------|
 | `initialize` | Load `config.txt` and start the CPU scheduler |
-| `screen -s <name>` | Create a process and open its screen |
-| `screen -r <name>` | Re-open the screen of a process that has not finished |
+| `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 64 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
+| `screen -r <name>` | Re-open the screen of a process that has not finished. A process shut down by a memory access violation prints when and at which address it happened |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
 | `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
 | `scheduler-stop` | Stop generating processes |
