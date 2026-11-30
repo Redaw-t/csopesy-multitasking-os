@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "config/Config.h"
+#include "memory/MemoryManager.h"
 #include "process/InstructionGenerator.h"
 #include "process/Process.h"
 
@@ -44,9 +45,16 @@ struct SchedulerSnapshot {
 //   5. preempts processes whose round-robin quantum has expired,
 //   6. creates a new process every batch-process-freq ticks while generation is on,
 //   7. gives any cores freed during this tick to waiting processes.
+//
+// Every process it creates gets an address space in the shared MemoryManager. A process that
+// page-faults keeps its core and retries the instruction on the next tick, so memory is only
+// allocated and paged while a process holds a core.
 class Scheduler {
 public:
-    explicit Scheduler(const Config& config, uint64_t seed = std::random_device{}());
+    // Physical memory is max-overall-mem bytes in frames of mem-per-frame bytes. The backing
+    // store is mirrored to backingStorePath (empty: in memory only).
+    explicit Scheduler(const Config& config, uint64_t seed = std::random_device{}(),
+                       const std::string& backingStorePath = "");
     ~Scheduler();
 
     Scheduler(const Scheduler&) = delete;
@@ -61,9 +69,14 @@ public:
     // Runs one tick on the calling thread. Only for use when start() has not been called.
     void tickOnce();
 
-    // Creates a process with a random program and puts it in the ready queue.
+    // Creates a process with a random program and puts it in the ready queue. Its memory is
+    // memorySize bytes, or rolled from [min-mem-per-proc, max-mem-per-proc] when 0.
     // Returns nullptr if a process with this name already exists.
-    std::shared_ptr<Process> createProcess(const std::string& name);
+    std::shared_ptr<Process> createProcess(const std::string& name, uint64_t memorySize = 0);
+
+    // Creates a process that runs the given program, with memorySize bytes of memory.
+    std::shared_ptr<Process> createProcess(const std::string& name, uint64_t memorySize,
+                                           std::vector<Instruction> program);
 
     // Adds an already-built process to the ready queue. Returns false on a duplicate name.
     bool addProcess(const std::shared_ptr<Process>& process);
@@ -80,6 +93,7 @@ public:
     SchedulerSnapshot snapshot() const;
     uint64_t currentTick() const;
     const Config& config() const { return config_; }
+    MemoryManager& memory() { return *memory_; }
 
 private:
     struct Core {
@@ -107,12 +121,13 @@ private:
     void handleOutcomesLocked();
     void generateBatchLocked();
 
-    std::shared_ptr<Process> makeProcessLocked(const std::string& name);
+    std::shared_ptr<Process> makeProcessLocked(const std::string& name, uint64_t memorySize = 0);
     bool enqueueNewLocked(const std::shared_ptr<Process>& process);
     std::string nextBatchNameLocked();
 
     const Config config_;
     InstructionGenerator generator_;
+    std::shared_ptr<MemoryManager> memory_;
 
     // Scheduler state, guarded by mutex_.
     mutable std::mutex mutex_;

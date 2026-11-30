@@ -16,6 +16,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kReportFileName = "csopesy-log.txt";
+constexpr const char* kBackingStoreFileName = "csopesy-backing-store.txt";
 constexpr const char* kPrompt = "root:\\> ";
 constexpr const char* kDivider = "------------------------------------------";
 
@@ -129,7 +130,8 @@ void Console::cmdInitialize(const std::vector<std::string>& args) {
 
     config_ = result.config;
     reportDirectory_ = fs::path(result.sourcePath).parent_path();
-    scheduler_ = std::make_unique<Scheduler>(config_);
+    scheduler_ = std::make_unique<Scheduler>(config_, std::random_device{}(),
+                                             (reportDirectory_ / kBackingStoreFileName).string());
     scheduler_->start();
     initialized_ = true;
     out_ << "Loaded configuration from " << result.sourcePath << "\n";

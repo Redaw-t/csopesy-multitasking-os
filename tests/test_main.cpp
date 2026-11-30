@@ -374,6 +374,69 @@ void testBatchGeneration() {
     check(s.findProcess("p01")->totalInstructions() == 5, "generated processes follow min-ins/max-ins");
 }
 
+void testGeneratedMemory() {
+    std::cout << "scheduler: generated processes use memory\n";
+    InstructionGenerator gen(5);
+    bool powersInRange = true;
+    for (int i = 0; i < 200; ++i) {
+        const uint64_t size = gen.pickMemorySize(256, 4096);
+        powersInRange = powersInRange && size >= 256 && size <= 4096 && (size & (size - 1)) == 0;
+    }
+    check(powersInRange, "rolled memory sizes are powers of 2 in range");
+
+    const ProgramSpec spec{3000, 11, 256};
+    const auto prog = InstructionGenerator::build(spec);
+    bool readsAndWrites = false;
+    bool addressesValid = true;
+    std::vector<const std::vector<Instruction>*> blocks = {&prog};
+    while (!blocks.empty()) {
+        const auto* block = blocks.back();
+        blocks.pop_back();
+        for (const auto& ins : *block) {
+            if (ins.op == OpCode::For) {
+                blocks.push_back(&ins.body);
+            } else if (ins.op == OpCode::Read || ins.op == OpCode::Write) {
+                readsAndWrites = true;
+                addressesValid = addressesValid && ins.address >= 64 && ins.address <= 254 && ins.address % 2 == 0;
+            }
+        }
+    }
+    check(readsAndWrites && executedInstructionCount(prog) == 3000, "READ / WRITE generated, count kept");
+    check(addressesValid, "generated addresses are even and past the symbol table");
+    const ProgramSpec plain{3000, 11, 0};
+    bool noMemoryOps = true;
+    for (const auto& ins : InstructionGenerator::build(plain)) {
+        noMemoryOps = noMemoryOps && ins.op != OpCode::Read && ins.op != OpCode::Write;
+    }
+    check(noMemoryOps, "no READ / WRITE without a memory size");
+
+    Config cfg = testConfig(SchedulerType::RR, 2);
+    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes for processes of 128-512 bytes
+    cfg.memPerFrame = 64;
+    cfg.minMemPerProc = 128;
+    cfg.maxMemPerProc = 512;
+    cfg.minIns = 50;
+    cfg.maxIns = 50;
+    Scheduler s(cfg);
+    auto fixed = s.createProcess("fixed", 1024);
+    auto rolled = s.createProcess("rolled");
+    check(fixed->memorySize() == 1024, "screen -s style process gets the requested memory");
+    check(rolled->memorySize() >= 128 && rolled->memorySize() <= 512, "generated process memory rolled");
+    s.startGenerating();
+    ticks(s, 40);
+    s.stopGenerating();
+    ticks(s, 5000);
+    const auto snap = s.snapshot();
+    bool allDone = !snap.finished.empty() && snap.busyCores == 0 && snap.readyCount == 0;
+    for (const auto& p : snap.finished) {
+        allDone = allDone && (p->executedInstructions() == p->totalInstructions() || p->violation());
+    }
+    const MemoryStats stats = s.memory().stats();
+    check(allDone, "every process finishes under memory pressure");
+    check(stats.pagedIn > 0 && stats.pagedOut > 0, "pages paged in and out");
+    check(stats.usedFrames == 0 && s.memory().processes().empty(), "all memory released at the end");
+}
+
 void testThreadedRun() {
     std::cout << "scheduler: threaded run\n";
     Config cfg = testConfig(SchedulerType::RR, 4);
@@ -718,6 +781,7 @@ int main() {
     testDelayPerExec();
     testSleepScheduling();
     testBatchGeneration();
+    testGeneratedMemory();
     testThreadedRun();
     testUnloadReload();
     testUtilizationReport();

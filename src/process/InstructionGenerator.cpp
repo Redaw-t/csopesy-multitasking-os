@@ -19,10 +19,11 @@ constexpr uint64_t kMaxOperandValue = 100;
 constexpr uint64_t kMinSleepTicks = 1;
 constexpr uint64_t kMaxSleepTicks = 10;
 
-// Builds one program from a seeded random stream.
+// Builds one program from a seeded random stream. With a memory size, READ and WRITE
+// instructions are mixed in, using even addresses inside the process's address space.
 class ProgramBuilder {
 public:
-    explicit ProgramBuilder(uint64_t seed) : rng_(seed) {}
+    ProgramBuilder(uint64_t seed, uint64_t memorySize) : rng_(seed), memorySize_(memorySize) {}
 
     std::vector<Instruction> build(uint64_t count) { return block(count, 0); }
 
@@ -66,6 +67,9 @@ private:
     }
 
     Instruction simpleInstruction() {
+        if (memorySize_ > 0) {
+            return memoryInstruction();
+        }
         // Weights: PRINT 30, DECLARE 15, ADD 25, SUBTRACT 20, SLEEP 10.
         const uint64_t roll = range(1, 100);
         if (roll <= 30) {
@@ -81,6 +85,36 @@ private:
             return Instruction::subtract(variable(), operand(), operand());
         }
         return Instruction::sleep(static_cast<uint8_t>(range(kMinSleepTicks, kMaxSleepTicks)));
+    }
+
+    Instruction memoryInstruction() {
+        // Weights: PRINT 25, DECLARE 15, ADD 20, SUBTRACT 15, SLEEP 5, READ 10, WRITE 10.
+        const uint64_t roll = range(1, 100);
+        if (roll <= 25) {
+            return Instruction::print("");
+        }
+        if (roll <= 40) {
+            return Instruction::declare(variable(), static_cast<uint16_t>(range(0, kMaxDeclareValue)));
+        }
+        if (roll <= 60) {
+            return Instruction::add(variable(), operand(), operand());
+        }
+        if (roll <= 75) {
+            return Instruction::subtract(variable(), operand(), operand());
+        }
+        if (roll <= 80) {
+            return Instruction::sleep(static_cast<uint8_t>(range(kMinSleepTicks, kMaxSleepTicks)));
+        }
+        if (roll <= 90) {
+            return Instruction::read(variable(), address());
+        }
+        return Instruction::write(address(), operand());
+    }
+
+    // An even address past the symbol table, or inside it when the process has nothing else.
+    uint64_t address() {
+        const uint64_t low = memorySize_ > Process::kSymbolTableBytes ? Process::kSymbolTableBytes : 0;
+        return 2 * range(low / 2, (memorySize_ - 2) / 2);
     }
 
     uint64_t range(uint64_t low, uint64_t high) {
@@ -101,6 +135,7 @@ private:
     }
 
     std::mt19937_64 rng_;
+    uint64_t memorySize_;
     uint64_t stored_ = 0;
 };
 
@@ -127,7 +162,24 @@ ProgramSpec InstructionGenerator::pickSpec(uint64_t minIns, uint64_t maxIns) {
 }
 
 std::vector<Instruction> InstructionGenerator::build(const ProgramSpec& spec) {
-    return ProgramBuilder(spec.seed).build(spec.instructionCount);
+    return ProgramBuilder(spec.seed, spec.memorySize).build(spec.instructionCount);
+}
+
+uint64_t InstructionGenerator::pickMemorySize(uint64_t minBytes, uint64_t maxBytes) {
+    if (minBytes > maxBytes) {
+        std::swap(minBytes, maxBytes);
+    }
+    // Sizes are powers of 2, so roll the exponent.
+    int low = 0;
+    while ((uint64_t{1} << low) < minBytes) {
+        ++low;
+    }
+    int high = low;
+    while ((uint64_t{2} << high) <= maxBytes) {
+        ++high;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    return uint64_t{1} << std::uniform_int_distribution<int>(low, high)(rng_);
 }
 
 std::vector<Instruction> InstructionGenerator::generate(uint64_t minIns, uint64_t maxIns) {

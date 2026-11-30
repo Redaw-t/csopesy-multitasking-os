@@ -5,8 +5,18 @@
 #include <iomanip>
 #include <sstream>
 
-Scheduler::Scheduler(const Config& config, uint64_t seed)
-    : config_(config), generator_(seed), cores_(config.numCpu) {}
+namespace {
+
+// The backing store file is rewritten at most this often (in ticks), since it can grow large.
+constexpr uint64_t kBackingStoreFlushTicks = 10;
+
+}  // namespace
+
+Scheduler::Scheduler(const Config& config, uint64_t seed, const std::string& backingStorePath)
+    : config_(config),
+      generator_(seed),
+      memory_(std::make_shared<MemoryManager>(config.maxOverallMem, config.memPerFrame, backingStorePath)),
+      cores_(config.numCpu) {}
 
 Scheduler::~Scheduler() { shutdown(); }
 
@@ -45,6 +55,7 @@ void Scheduler::shutdown() {
         stopCores_ = true;
     }
     coresGo_.notify_all();
+    memory_->flushBackingStore();
     for (auto& t : coreThreads_) {
         if (t.joinable()) {
             t.join();
@@ -133,6 +144,10 @@ void Scheduler::tick() {
         // idle cores while processes are waiting.
         dispatchLocked();
         ++tick_;
+    }
+
+    if (tick_.load() % kBackingStoreFlushTicks == 0) {
+        memory_->flushBackingStore();
     }
 }
 
@@ -253,10 +268,14 @@ void Scheduler::generateBatchLocked() {
 // Processes
 // ---------------------------------------------------------------------------
 
-std::shared_ptr<Process> Scheduler::makeProcessLocked(const std::string& name) {
-    const ProgramSpec spec = generator_.pickSpec(config_.minIns, config_.maxIns);
-    return std::make_shared<Process>(nextId_++, name, spec.instructionCount,
-                                     [spec] { return InstructionGenerator::build(spec); });
+std::shared_ptr<Process> Scheduler::makeProcessLocked(const std::string& name, uint64_t memorySize) {
+    ProgramSpec spec = generator_.pickSpec(config_.minIns, config_.maxIns);
+    spec.memorySize = memorySize > 0 ? memorySize
+                                     : generator_.pickMemorySize(config_.minMemPerProc, config_.maxMemPerProc);
+    auto process = std::make_shared<Process>(nextId_++, name, spec.instructionCount,
+                                             [spec] { return InstructionGenerator::build(spec); });
+    process->attachMemory(memory_, spec.memorySize);
+    return process;
 }
 
 bool Scheduler::enqueueNewLocked(const std::shared_ptr<Process>& process) {
@@ -279,12 +298,24 @@ std::string Scheduler::nextBatchNameLocked() {
     }
 }
 
-std::shared_ptr<Process> Scheduler::createProcess(const std::string& name) {
+std::shared_ptr<Process> Scheduler::createProcess(const std::string& name, uint64_t memorySize) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (byName_.count(name) != 0) {
         return nullptr;
     }
-    auto process = makeProcessLocked(name);
+    auto process = makeProcessLocked(name, memorySize);
+    enqueueNewLocked(process);
+    return process;
+}
+
+std::shared_ptr<Process> Scheduler::createProcess(const std::string& name, uint64_t memorySize,
+                                                  std::vector<Instruction> program) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (byName_.count(name) != 0) {
+        return nullptr;
+    }
+    auto process = std::make_shared<Process>(nextId_++, name, std::move(program));
+    process->attachMemory(memory_, memorySize);
     enqueueNewLocked(process);
     return process;
 }

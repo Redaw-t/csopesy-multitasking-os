@@ -13,6 +13,7 @@
 struct ProgramSpec {
     uint64_t instructionCount = 0;
     uint64_t seed = 0;
+    uint64_t memorySize = 0;  // process memory in bytes; 0 = no READ / WRITE instructions
 };
 
 // Builds random process programs. The executed instruction count is chosen
@@ -33,6 +34,9 @@ public:
 
     // Builds the program described by a spec. Same spec, same program.
     static std::vector<Instruction> build(const ProgramSpec& spec);
+
+    // Picks a power of 2 in [minBytes, maxBytes] (both powers of 2) for a process's memory.
+    uint64_t pickMemorySize(uint64_t minBytes, uint64_t maxBytes);
 
     // Convenience: pickSpec + build.
     std::vector<Instruction> generate(uint64_t minIns, uint64_t maxIns);
