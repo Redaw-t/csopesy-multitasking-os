@@ -51,6 +51,8 @@ private:
     void cmdSchedulerStart(const std::vector<std::string>& args);
     void cmdSchedulerStop(const std::vector<std::string>& args);
     void cmdReportUtil(const std::vector<std::string>& args);
+    void cmdProcessSmi(const std::vector<std::string>& args);  // main menu; the in-screen one differs
+    void cmdVmstat(const std::vector<std::string>& args);
 
     void printConfig() const;
 

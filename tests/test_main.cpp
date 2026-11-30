@@ -20,6 +20,7 @@
 #include "process/InstructionGenerator.h"
 #include "process/InstructionParser.h"
 #include "process/Process.h"
+#include "report/MemoryReport.h"
 #include "report/UtilizationReport.h"
 #include "scheduler/Scheduler.h"
 
@@ -842,6 +843,50 @@ void testConsoleScreenCustom() {
     check(text.find("Process c1 already exists.") != std::string::npos, "duplicate name rejected");
 }
 
+void testMemoryReports() {
+    std::cout << "memory reports\n";
+    Config cfg = testConfig(SchedulerType::FCFS, 2);
+    cfg.maxOverallMem = 1024;
+    cfg.memPerFrame = 256;
+    Scheduler s(cfg);
+    s.createProcess("short", 512, {Instruction::declare("x", 1)});
+    s.createProcess("long_name", 512, {Instruction::declare("x", 1), Instruction::write(0x100, Operand::value(2)),
+                                       Instruction::sleep(50), Instruction::print("done")});
+    ticks(s, 6);  // "short" finished; "long_name" has 2 pages in and is sleeping
+    const SchedulerSnapshot snap = s.snapshot();
+    const MemoryStats mem = s.memory().stats();
+    check(snap.activeCoreTicks + snap.idleCoreTicks == 12, "every core counted once per tick");
+    check(snap.idleCoreTicks > 0 && snap.activeCoreTicks > 0, "idle and active ticks counted");
+
+    const std::string smi = report::buildProcessSmi(snap, mem, s.memory().processes());
+    check(smi.find("| PROCESS-SMI V01.00 Driver Version: 01.00 |") != std::string::npos, "process-smi title");
+    check(smi.find("CPU-Util: 0%") != std::string::npos, "process-smi CPU utilization");
+    check(smi.find("Memory Usage: 512B / 1024B\nMemory Util: 50%") != std::string::npos,
+          "process-smi memory usage and utilization");
+    check(smi.find("long_name  512B") != std::string::npos && smi.find("short") == std::string::npos,
+          "process-smi lists processes holding memory");
+
+    const std::string vm = report::buildVmstat(snap, mem);
+    check(vm.find("1024 B total memory") != std::string::npos && vm.find("512 B used memory") != std::string::npos &&
+              vm.find("512 B free memory") != std::string::npos,
+          "vmstat memory lines");
+    check(vm.find(std::to_string(snap.idleCoreTicks) + "   idle cpu ticks") != std::string::npos &&
+              vm.find("12   total cpu ticks") != std::string::npos,
+          "vmstat tick lines");
+    check(vm.find(std::to_string(mem.pagedIn) + "   num paged in") != std::string::npos &&
+              vm.find("0   num paged out") != std::string::npos,
+          "vmstat paging lines");
+
+    std::istringstream in("initialize\nprocess-smi\nvmstat\nvmstat extra\nexit\n");
+    std::ostringstream out;
+    Console console(in, out);
+    console.run();
+    const std::string text = out.str();
+    check(text.find("PROCESS-SMI") != std::string::npos && text.find("total cpu ticks") != std::string::npos,
+          "main menu process-smi and vmstat");
+    check(text.find("Usage: vmstat") != std::string::npos, "vmstat takes no arguments");
+}
+
 void testConsoleGating() {
     std::cout << "console gating\n";
     std::istringstream in("screen -ls\nfoo\nexit\n");
@@ -884,6 +929,7 @@ int main() {
     testConsoleScreenMemory();
     testInstructionParser();
     testConsoleScreenCustom();
+    testMemoryReports();
     testConsoleReport();
 
     std::cout << "\n" << (g_checks - g_failures) << "/" << g_checks << " checks passed\n";

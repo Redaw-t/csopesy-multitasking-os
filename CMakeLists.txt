@@ -21,6 +21,7 @@ add_library(emulator_core STATIC
     src/process/InstructionGenerator.cpp
     src/process/InstructionParser.cpp
     src/process/Process.cpp
+    src/report/MemoryReport.cpp
     src/report/UtilizationReport.cpp
     src/scheduler/Scheduler.cpp
     src/util/TimeUtil.cpp

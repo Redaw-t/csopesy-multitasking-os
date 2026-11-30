@@ -13,6 +13,7 @@
 #include "console/AppInfo.h"
 #include "process/InstructionParser.h"
 #include "process/Process.h"
+#include "report/MemoryReport.h"
 #include "report/UtilizationReport.h"
 #include "scheduler/Scheduler.h"
 #include "util/TimeUtil.h"
@@ -61,6 +62,8 @@ void Console::registerCommands() {
     commands_["scheduler-test"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-test"};
     commands_["scheduler-stop"] = {[this](Args a) { cmdSchedulerStop(a); }, true, "scheduler-stop"};
     commands_["report-util"] = {[this](Args a) { cmdReportUtil(a); }, true, "report-util"};
+    commands_["process-smi"] = {[this](Args a) { cmdProcessSmi(a); }, true, "process-smi"};
+    commands_["vmstat"] = {[this](Args a) { cmdVmstat(a); }, true, "vmstat"};
 }
 
 int Console::run() {
@@ -192,6 +195,8 @@ void Console::cmdHelp(const std::vector<std::string>& /*args*/) {
     out_ << "  scheduler-start            Start generating dummy processes (alias: scheduler-test)\n";
     out_ << "  scheduler-stop             Stop generating dummy processes\n";
     out_ << "  report-util                Save CPU utilization report to csopesy-log.txt\n";
+    out_ << "  process-smi                Show CPU / memory utilization and memory per process\n";
+    out_ << "  vmstat                     Show memory, CPU tick and paging statistics\n";
     out_ << "  clear                      Clear the screen\n";
     out_ << "  exit                       Quit the emulator\n";
 }
@@ -383,6 +388,23 @@ void Console::cmdSchedulerStop(const std::vector<std::string>& /*args*/) {
         return;
     }
     out_ << "Scheduler stopped generating processes.\n";
+}
+
+void Console::cmdProcessSmi(const std::vector<std::string>& args) {
+    if (!args.empty()) {
+        out_ << "Usage: process-smi\n";
+        return;
+    }
+    MemoryManager& memory = scheduler_->memory();
+    out_ << "\n" << report::buildProcessSmi(scheduler_->snapshot(), memory.stats(), memory.processes());
+}
+
+void Console::cmdVmstat(const std::vector<std::string>& args) {
+    if (!args.empty()) {
+        out_ << "Usage: vmstat\n";
+        return;
+    }
+    out_ << "\n" << report::buildVmstat(scheduler_->snapshot(), scheduler_->memory().stats()) << "\n";
 }
 
 void Console::cmdReportUtil(const std::vector<std::string>& args) {

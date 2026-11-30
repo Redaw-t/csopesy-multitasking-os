@@ -32,6 +32,8 @@ struct SchedulerSnapshot {
     std::size_t readyCount = 0;
     std::size_t sleepingCount = 0;
     bool generating = false;
+    uint64_t activeCoreTicks = 0;  // summed over all cores: ticks a core held a process
+    uint64_t idleCoreTicks = 0;    // summed over all cores: ticks a core had nothing to run
 };
 
 // CPU emulation and process scheduling.
@@ -140,6 +142,8 @@ private:
     uint64_t ticksSinceGenerationStart_ = 0;
     uint64_t batchCounter_ = 0;
     uint32_t nextId_ = 1;
+    uint64_t activeCoreTicks_ = 0;
+    uint64_t idleCoreTicks_ = 0;
     std::atomic<uint64_t> tick_{0};
 
     // Threads and the per-tick hand-off between the clock and the cores.

@@ -127,6 +127,8 @@ void Scheduler::tick() {
         dispatchLocked();
         for (const auto& core : cores_) {
             anyBusy = anyBusy || core.process != nullptr;
+            // A core holding a process this tick is active (executing, busy-waiting or paging).
+            ++(core.process ? activeCoreTicks_ : idleCoreTicks_);
         }
     }
 
@@ -377,5 +379,7 @@ SchedulerSnapshot Scheduler::snapshot() const {
     snap.readyCount = ready_.size();
     snap.sleepingCount = sleeping_.size();
     snap.generating = generating_;
+    snap.activeCoreTicks = activeCoreTicks_;
+    snap.idleCoreTicks = idleCoreTicks_;
     return snap;
 }
