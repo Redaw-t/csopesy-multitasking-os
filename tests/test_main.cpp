@@ -18,6 +18,7 @@
 #include "memory/MemoryManager.h"
 #include "process/Instruction.h"
 #include "process/InstructionGenerator.h"
+#include "process/InstructionParser.h"
 #include "process/Process.h"
 #include "report/UtilizationReport.h"
 #include "scheduler/Scheduler.h"
@@ -774,6 +775,73 @@ void testConsoleScreenMemory() {
           "extra arguments show usage");
 }
 
+void testInstructionParser() {
+    std::cout << "instruction parser\n";
+    const auto spec = InstructionParser::parse(
+        "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; "
+        "PRINT(\"Result: \" + varC)");
+    check(spec.has_value() && spec->size() == 6, "spec example parses into 6 instructions");
+    if (spec && spec->size() == 6) {
+        const auto& p = *spec;
+        check(p[0].toString() == "DECLARE(varA, 10)" && p[2].toString() == "ADD(varA, varA, varB)",
+              "DECLARE / ADD parsed");
+        check(p[3].op == OpCode::Write && p[3].address == 0x500 && p[3].lhs.isVariable && p[3].lhs.name == "varA",
+              "WRITE parsed");
+        check(p[4].op == OpCode::Read && p[4].target == "varC" && p[4].address == 0x500, "READ parsed");
+        check(p[5].op == OpCode::Print && p[5].message == "Result: " && p[5].printVariable == "varC",
+              "PRINT with text and variable parsed");
+    }
+    const auto paren = InstructionParser::parse("declare(x, 70000);subtract(y, x, 5); sleep(300); "
+                                                "print(\"a;b\"); PRINT(y); write(0X1f, 7);");
+    check(paren.has_value() && paren->size() == 6, "OP(a, b) form, lower case, ';' inside quotes, trailing ';'");
+    if (paren && paren->size() == 6) {
+        check((*paren)[0].value == 65535 && (*paren)[2].sleepTicks == 255, "values clamped");
+        check((*paren)[3].message == "a;b" && (*paren)[4].printVariable == "y" && (*paren)[5].address == 0x1F,
+              "PRINT text, PRINT(var), hex address");
+    }
+    check(!InstructionParser::parse("").has_value(), "no instructions rejected");
+    check(!InstructionParser::parse(" ; ").has_value(), "only separators rejected");
+    std::string fifty;
+    for (int i = 0; i < 50; ++i) {
+        fifty += "DECLARE v 1;";
+    }
+    check(InstructionParser::parse(fifty).has_value(), "50 instructions accepted");
+    check(!InstructionParser::parse(fifty + "DECLARE v 1").has_value(), "51 instructions rejected");
+    check(!InstructionParser::parse("JUMP 5").has_value(), "unknown instruction rejected");
+    check(!InstructionParser::parse("READ x 500").has_value(), "address without 0x rejected");
+    check(!InstructionParser::parse("ADD x 1").has_value(), "wrong argument count rejected");
+    check(!InstructionParser::parse("DECLARE 1x 5").has_value(), "bad variable name rejected");
+    check(!InstructionParser::parse("PRINT(\"unclosed)").has_value(), "unclosed text rejected");
+}
+
+void testConsoleScreenCustom() {
+    std::cout << "console screen -c\n";
+    std::istringstream in(
+        "initialize\n"
+        "screen -c c1 4096 \"DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; "
+        "READ varC 0x500; PRINT(\\\"Result: \\\" + varC)\"\nexit\n"
+        "screen -c c2 \"PRINT(\\\"no size\\\")\"\nexit\n"
+        "screen -c c3 100 \"PRINT(\\\"x\\\")\"\n"
+        "screen -c c4 256 \"\"\n"
+        "screen -c c5 256 \"JUMP 1\"\n"
+        "screen -c c6 256 PRINT\n"
+        "screen -c c1 256 \"PRINT(\\\"dup\\\")\"\n"
+        "exit\n");
+    std::ostringstream out;
+    Console console(in, out);
+    console.run();
+    const std::string text = out.str();
+    check(text.find("Process name: c1") != std::string::npos, "screen -c attaches to the new process");
+    check(text.find("Process name: c2") != std::string::npos, "screen -c without a size works");
+    check(text.find("invalid memory allocation") != std::string::npos, "bad size rejected");
+    std::size_t invalid = 0;
+    for (auto at = text.find("invalid command"); at != std::string::npos; at = text.find("invalid command", at + 1)) {
+        ++invalid;
+    }
+    check(invalid == 3, "empty, unknown and unquoted instructions are invalid commands");
+    check(text.find("Process c1 already exists.") != std::string::npos, "duplicate name rejected");
+}
+
 void testConsoleGating() {
     std::cout << "console gating\n";
     std::istringstream in("screen -ls\nfoo\nexit\n");
@@ -814,6 +882,8 @@ int main() {
     testConsoleGating();
     testConsoleScreen();
     testConsoleScreenMemory();
+    testInstructionParser();
+    testConsoleScreenCustom();
     testConsoleReport();
 
     std::cout << "\n" << (g_checks - g_failures) << "/" << g_checks << " checks passed\n";

@@ -54,6 +54,10 @@ private:
 
     void printConfig() const;
 
+    // screen -c <name> [<memory size>] "<instructions>". Works on the raw command line, since the
+    // instructions may contain escaped quotes that the argument tokenizer would split on.
+    void screenCustom(const std::string& line);
+
     // Process screen: runs until the user types "exit" (or input ends).
     void attachScreen(const std::shared_ptr<Process>& process);
     void printProcessSmi(const Process& process);
@@ -61,6 +65,7 @@ private:
     std::istream& in_;
     std::ostream& out_;
     std::map<std::string, CommandInfo> commands_;
+    std::string currentLine_;  // the main-menu line being dispatched
     bool running_ = true;
     bool initialized_ = false;
     Config config_;

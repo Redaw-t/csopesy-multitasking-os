@@ -152,6 +152,7 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 |---------|-------------|
 | `initialize` | Load `config.txt` and start the CPU scheduler |
 | `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 64 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
+| `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets `max-mem-per-proc` bytes |
 | `screen -r <name>` | Re-open the screen of a process that has not finished. A process shut down by a memory access violation prints when and at which address it happened |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
 | `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
@@ -234,8 +235,13 @@ and **each CPU core runs on its own thread**. On every tick:
 | `SUBTRACT(var1, var2/value, var3/value)` | `var1 = var2 - var3`, clamped to 0 – 65535 |
 | `SLEEP(X)` | Gives up the CPU for X ticks |
 | `FOR([instructions], repeats)` | Repeats a block; nested up to 3 levels |
+| `READ(var, address)` | Reads the uint16 at a hex address (e.g. `0x500`) into `var`; never-written memory reads 0 |
+| `WRITE(address, value)` | Writes a uint16 (variable or literal) to a hex address |
 
 Undeclared variables are automatically created with a value of 0.
+Variables live in the first 64 bytes of the process's memory (2 bytes each, at most 32 variables;
+later declarations are ignored). An address outside the process's memory shuts the process down
+with a memory access violation.
 "Lines of code" counts the instructions a process actually executes, with `FOR` loops unrolled.
 
 ### Memory Use

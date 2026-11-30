@@ -11,6 +11,7 @@
 #include <system_error>
 
 #include "console/AppInfo.h"
+#include "process/InstructionParser.h"
 #include "process/Process.h"
 #include "report/UtilizationReport.h"
 #include "scheduler/Scheduler.h"
@@ -53,7 +54,9 @@ void Console::registerCommands() {
     commands_["cls"] = {[this](Args a) { cmdClear(a); }, true, "cls"};
     commands_["help"] = {[this](Args a) { cmdHelp(a); }, false, "help"};
     commands_["screen"] = {[this](Args a) { cmdScreen(a); }, true,
-                           "screen -s <process name> <memory size> | screen -r <process name> | screen -ls"};
+                           "screen -s <process name> <memory size> | "
+                           "screen -c <process name> <memory size> \"<instructions>\" | "
+                           "screen -r <process name> | screen -ls"};
     commands_["scheduler-start"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-start"};
     commands_["scheduler-test"] = {[this](Args a) { cmdSchedulerStart(a); }, true, "scheduler-test"};
     commands_["scheduler-stop"] = {[this](Args a) { cmdSchedulerStop(a); }, true, "scheduler-stop"};
@@ -73,6 +76,7 @@ int Console::run() {
         if (cmd.empty()) {
             continue;
         }
+        currentLine_ = line;
         dispatch(cmd);
     }
     if (scheduler_) {
@@ -181,6 +185,8 @@ void Console::cmdHelp(const std::vector<std::string>& /*args*/) {
     out_ << "  initialize                 Load config.txt (required before other commands)\n";
     out_ << "  screen -s <process name> <memory size>\n";
     out_ << "                             Create a process and attach to its screen\n";
+    out_ << "  screen -c <process name> <memory size> \"<instructions>\"\n";
+    out_ << "                             Create a process running 1-50 ';'-separated instructions\n";
     out_ << "  screen -r <process name>   Re-attach to a running process\n";
     out_ << "  screen -ls                 Show CPU utilization and process list\n";
     out_ << "  scheduler-start            Start generating dummy processes (alias: scheduler-test)\n";
@@ -203,6 +209,10 @@ void Console::cmdScreen(const std::vector<std::string>& args) {
             return;
         }
         out_ << report::buildUtilizationReport(scheduler_->snapshot());
+        return;
+    }
+    if (flag == "-c") {
+        screenCustom(currentLine_);
         return;
     }
     if (flag == "-s" || flag == "-r") {
@@ -248,6 +258,63 @@ void Console::cmdScreen(const std::vector<std::string>& args) {
         return;
     }
     out_ << usage;
+}
+
+void Console::screenCustom(const std::string& line) {
+    // Skip "screen" and "-c", then read the name and the optional size up to the opening quote.
+    std::size_t pos = 0;
+    auto nextWord = [&]() {
+        const auto start = line.find_first_not_of(" \t", pos);
+        if (start == std::string::npos || line[start] == '"') {
+            pos = start == std::string::npos ? line.size() : start;
+            return std::string();
+        }
+        const auto end = std::min(line.find_first_of(" \t", start), line.size());
+        pos = end;
+        return line.substr(start, end - start);
+    };
+    nextWord();
+    nextWord();
+    const std::string name = nextWord();
+    const std::string size = nextWord();
+    const auto quote = line.find_first_not_of(" \t", pos);
+    std::string rest = quote == std::string::npos ? "" : line.substr(quote);
+    rest.erase(rest.find_last_not_of(" \t\r\n") + 1);
+    if (name.empty() || rest.size() < 2 || rest.front() != '"' || rest.back() != '"') {
+        out_ << "invalid command\n";
+        return;
+    }
+
+    // Without a size (as in the spec's own example), use the largest a generated process can get.
+    uint64_t memorySize = config_.maxMemPerProc;
+    if (!size.empty()) {
+        const auto parsed = parseMemorySize(size);
+        if (!parsed) {
+            out_ << "invalid memory allocation\n";
+            return;
+        }
+        memorySize = *parsed;
+    }
+
+    std::string instructions;
+    for (std::size_t i = 1; i + 1 < rest.size(); ++i) {
+        if (rest[i] == '\\' && i + 2 < rest.size() && (rest[i + 1] == '"' || rest[i + 1] == '\\')) {
+            ++i;  // \" and \\ inside the quoted instructions
+        }
+        instructions += rest[i];
+    }
+    auto program = InstructionParser::parse(instructions);
+    if (!program) {
+        out_ << "invalid command\n";
+        return;
+    }
+
+    const auto process = scheduler_->createProcess(name, memorySize, std::move(*program));
+    if (!process) {
+        out_ << "Process " << name << " already exists. Use \"screen -r " << name << "\" to attach to it.\n";
+        return;
+    }
+    attachScreen(process);
 }
 
 void Console::attachScreen(const std::shared_ptr<Process>& process) {

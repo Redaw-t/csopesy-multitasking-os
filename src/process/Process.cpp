@@ -158,10 +158,7 @@ Process::Access Process::execute(const Instruction& ins, int coreId, StepOutcome
                 if (const Access a = loadVariableLocked(ins.printVariable, value); a != Access::Ok) {
                     return a;
                 }
-                if (text.empty()) {
-                    text = InstructionGenerator::defaultPrintMessage(name_);
-                }
-                text += std::to_string(value);
+                text += std::to_string(value);  // PRINT(var) with no text prints just the value
             }
             logs_.push_back(RawLog{timeutil::nowTime(), coreId, std::move(text)});
             return Access::Ok;
