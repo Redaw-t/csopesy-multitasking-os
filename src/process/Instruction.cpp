@@ -1,6 +1,7 @@
 #include "process/Instruction.h"
 
 #include <algorithm>
+#include <sstream>
 #include <utility>
 
 Operand Operand::variable(std::string varName) {
@@ -68,6 +69,28 @@ Instruction Instruction::forLoop(std::vector<Instruction> loopBody, uint64_t loo
     return ins;
 }
 
+Instruction Instruction::read(std::string var, uint64_t memoryAddress) {
+    Instruction ins;
+    ins.op = OpCode::Read;
+    ins.target = std::move(var);
+    ins.address = memoryAddress;
+    return ins;
+}
+
+Instruction Instruction::write(uint64_t memoryAddress, Operand v) {
+    Instruction ins;
+    ins.op = OpCode::Write;
+    ins.address = memoryAddress;
+    ins.lhs = std::move(v);
+    return ins;
+}
+
+std::string hexAddress(uint64_t address) {
+    std::ostringstream out;
+    out << "0x" << std::uppercase << std::hex << address;
+    return out.str();
+}
+
 std::string Instruction::toString() const {
     switch (op) {
         case OpCode::Print:
@@ -93,6 +116,10 @@ std::string Instruction::toString() const {
             }
             return out + "], " + std::to_string(repeats) + ")";
         }
+        case OpCode::Read:
+            return "READ(" + target + ", " + hexAddress(address) + ")";
+        case OpCode::Write:
+            return "WRITE(" + hexAddress(address) + ", " + lhs.toString() + ")";
     }
     return "UNKNOWN";
 }

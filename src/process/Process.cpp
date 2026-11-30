@@ -1,5 +1,6 @@
 #include "process/Process.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 
@@ -120,9 +121,19 @@ StepOutcome Process::executeNext(int coreId) {
         return outcome;
     }
 
+    const Access access = execute(*ins, coreId, outcome);
+    if (access == Access::PageFault) {
+        outcome.kind = StepOutcome::Kind::PageFault;  // restarted on the next step
+        return outcome;
+    }
+    if (access == Access::Violation) {
+        violation_ = MemoryViolation{timeutil::nowTime(), ins->address};
+        finishLocked();
+        outcome.kind = StepOutcome::Kind::Violation;
+        return outcome;
+    }
     ++stack_.back().pc;
     ++executed_;
-    execute(*ins, coreId, outcome);
 
     if (seekNextLocked() == nullptr) {
         finishLocked();
@@ -131,52 +142,182 @@ StepOutcome Process::executeNext(int coreId) {
     return outcome;
 }
 
-void Process::execute(const Instruction& ins, int coreId, StepOutcome& outcome) {
+Process::Access Process::execute(const Instruction& ins, int coreId, StepOutcome& outcome) {
+    const Access prepared = prepareLocked(ins);
+    if (prepared != Access::Ok) {
+        return prepared;
+    }
+    // Every access below can still fault if another core evicted a page in the meantime;
+    // nothing is changed until all reads have succeeded, so the instruction can simply restart.
     switch (ins.op) {
         case OpCode::Print: {
             // An empty text stands for the default message, which is only built when displayed.
             std::string text = ins.message;
             if (!ins.printVariable.empty()) {
+                uint16_t value = 0;
+                if (const Access a = loadVariableLocked(ins.printVariable, value); a != Access::Ok) {
+                    return a;
+                }
                 if (text.empty()) {
                     text = InstructionGenerator::defaultPrintMessage(name_);
                 }
-                text += std::to_string(variableLocked(ins.printVariable));
+                text += std::to_string(value);
             }
             logs_.push_back(RawLog{timeutil::nowTime(), coreId, std::move(text)});
-            break;
+            return Access::Ok;
         }
         case OpCode::Declare:
-            variableLocked(ins.target) = ins.value;
-            break;
-        case OpCode::Add: {
-            const int64_t a = readOperandLocked(ins.lhs);
-            const int64_t b = readOperandLocked(ins.rhs);
-            variableLocked(ins.target) = clampToUint16(a + b);
-            break;
-        }
+            return storeVariableLocked(ins.target, ins.value);
+        case OpCode::Add:
         case OpCode::Subtract: {
-            const int64_t a = readOperandLocked(ins.lhs);
-            const int64_t b = readOperandLocked(ins.rhs);
-            variableLocked(ins.target) = clampToUint16(a - b);
-            break;
+            uint16_t a = 0;
+            uint16_t b = 0;
+            if (const Access r = readOperandLocked(ins.lhs, a); r != Access::Ok) {
+                return r;
+            }
+            if (const Access r = readOperandLocked(ins.rhs, b); r != Access::Ok) {
+                return r;
+            }
+            const int64_t result = ins.op == OpCode::Add ? int64_t{a} + b : int64_t{a} - b;
+            return storeVariableLocked(ins.target, clampToUint16(result));
         }
         case OpCode::Sleep:
             outcome.kind = StepOutcome::Kind::Slept;
             outcome.sleepTicks = ins.sleepTicks;
-            break;
+            return Access::Ok;
         case OpCode::For:
             // Loops are handled by seekNextLocked and never executed directly.
+            return Access::Ok;
+        case OpCode::Read: {
+            if (!memory_) {
+                return Access::Violation;
+            }
+            uint16_t value = 0;
+            if (const Access r = memory_->read16(id_, ins.address, value); r != Access::Ok) {
+                return r;
+            }
+            return storeVariableLocked(ins.target, value);
+        }
+        case OpCode::Write: {
+            if (!memory_) {
+                return Access::Violation;
+            }
+            uint16_t value = 0;
+            if (const Access r = readOperandLocked(ins.lhs, value); r != Access::Ok) {
+                return r;
+            }
+            return memory_->write16(id_, ins.address, value);
+        }
+    }
+    return Access::Ok;
+}
+
+Process::Access Process::prepareLocked(const Instruction& ins) {
+    if (!memory_) {
+        return Access::Ok;
+    }
+    std::vector<uint64_t> addresses;
+    auto addVariable = [&](const std::string& name) {
+        if (const auto address = variableAddressLocked(name)) {
+            addresses.push_back(*address);
+        }
+    };
+    auto addOperand = [&](const Operand& operand) {
+        if (operand.isVariable) {
+            addVariable(operand.name);
+        }
+    };
+    switch (ins.op) {
+        case OpCode::Print:
+            if (!ins.printVariable.empty()) {
+                addVariable(ins.printVariable);
+            }
+            break;
+        case OpCode::Declare:
+            addVariable(ins.target);
+            break;
+        case OpCode::Add:
+        case OpCode::Subtract:
+            addOperand(ins.lhs);
+            addOperand(ins.rhs);
+            addVariable(ins.target);
+            break;
+        case OpCode::Read:
+            addresses.push_back(ins.address);
+            addVariable(ins.target);
+            break;
+        case OpCode::Write:
+            addOperand(ins.lhs);
+            addresses.push_back(ins.address);
+            break;
+        case OpCode::Sleep:
+        case OpCode::For:
             break;
     }
+    return addresses.empty() ? Access::Ok : memory_->ensureResident(id_, addresses);
 }
 
-uint16_t Process::readOperandLocked(const Operand& operand) {
-    return operand.isVariable ? variableLocked(operand.name) : operand.literal;
+Process::Access Process::readOperandLocked(const Operand& operand, uint16_t& value) {
+    if (!operand.isVariable) {
+        value = operand.literal;
+        return Access::Ok;
+    }
+    return loadVariableLocked(operand.name, value);
 }
 
-uint16_t& Process::variableLocked(const std::string& name) {
-    // operator[] declares a missing variable with a value of 0.
-    return variables_[name];
+Process::Access Process::loadVariableLocked(const std::string& name, uint16_t& value) {
+    if (!memory_) {
+        value = variables_[name];  // operator[] declares a missing variable with a value of 0
+        return Access::Ok;
+    }
+    const auto address = variableAddressLocked(name);
+    if (!address) {
+        value = 0;  // symbol table full: the variable could not be declared
+        return Access::Ok;
+    }
+    return memory_->read16(id_, *address, value);
+}
+
+Process::Access Process::storeVariableLocked(const std::string& name, uint16_t value) {
+    if (!memory_) {
+        variables_[name] = value;
+        return Access::Ok;
+    }
+    const auto address = variableAddressLocked(name);
+    if (!address) {
+        return Access::Ok;  // symbol table full: the declaration is ignored
+    }
+    return memory_->write16(id_, *address, value);
+}
+
+std::optional<uint64_t> Process::variableAddressLocked(const std::string& name) {
+    auto it = std::find(symbols_.begin(), symbols_.end(), name);
+    if (it == symbols_.end()) {
+        if (symbols_.size() >= kMaxVariables) {
+            return std::nullopt;
+        }
+        // A new variable's slot has never been written, so it reads as 0, like an MO1 auto-declare.
+        symbols_.push_back(name);
+        it = symbols_.end() - 1;
+    }
+    return static_cast<uint64_t>(it - symbols_.begin()) * 2;
+}
+
+void Process::attachMemory(std::shared_ptr<MemoryManager> memory, uint64_t sizeBytes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    memory_ = std::move(memory);
+    memorySize_ = sizeBytes;
+    memory_->addProcess(id_, name_, sizeBytes);
+}
+
+uint64_t Process::memorySize() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return memorySize_;
+}
+
+std::optional<MemoryViolation> Process::violation() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return violation_;
 }
 
 void Process::finishLocked() {
@@ -189,6 +330,11 @@ void Process::finishLocked() {
     stack_.clear();
     std::vector<Instruction>().swap(program_);
     std::unordered_map<std::string, uint16_t>().swap(variables_);
+    std::vector<std::string>().swap(symbols_);
+    if (memory_) {
+        memory_->removeProcess(id_);  // frees its frames and backing store pages
+        memory_.reset();
+    }
 }
 
 ProcessState Process::state() const {
@@ -253,6 +399,13 @@ std::size_t Process::logCount() const {
 
 std::optional<uint16_t> Process::variable(const std::string& name) const {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (memory_) {
+        const auto symbol = std::find(symbols_.begin(), symbols_.end(), name);
+        if (symbol == symbols_.end()) {
+            return std::nullopt;
+        }
+        return memory_->peek16(id_, static_cast<uint64_t>(symbol - symbols_.begin()) * 2);
+    }
     const auto it = variables_.find(name);
     if (it == variables_.end()) {
         return std::nullopt;
@@ -276,6 +429,7 @@ ProcessSnapshot Process::snapshot() const {
     snap.coreId = coreId_;
     snap.executed = executed_;
     snap.total = totalInstructions_;
+    snap.memorySize = memorySize_;
     return snap;
 }
 

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-enum class OpCode : uint8_t { Print, Declare, Add, Subtract, Sleep, For };
+enum class OpCode : uint8_t { Print, Declare, Add, Subtract, Sleep, For, Read, Write };
 
 // An instruction argument: either a variable reference or a uint16 literal.
 struct Operand {
@@ -24,6 +24,8 @@ struct Operand {
 //   ADD/SUBTRACT(var, a, b)   -> target, lhs, rhs
 //   SLEEP(ticks)              -> sleepTicks
 //   FOR([body], repeats)      -> body, repeats
+//   READ(var, address)        -> target, address
+//   WRITE(address, value)     -> address, lhs
 struct Instruction {
     OpCode op = OpCode::Print;
 
@@ -40,12 +42,16 @@ struct Instruction {
     std::vector<Instruction> body;
     uint64_t repeats = 0;
 
+    uint64_t address = 0;
+
     static Instruction print(std::string msg, std::string variable = "");
     static Instruction declare(std::string var, uint16_t initialValue);
     static Instruction add(std::string var, Operand a, Operand b);
     static Instruction subtract(std::string var, Operand a, Operand b);
     static Instruction sleep(uint8_t ticks);
     static Instruction forLoop(std::vector<Instruction> loopBody, uint64_t loopRepeats);
+    static Instruction read(std::string var, uint64_t memoryAddress);
+    static Instruction write(uint64_t memoryAddress, Operand v);
 
     std::string toString() const;
 };
@@ -59,3 +65,6 @@ uint64_t storedInstructionCount(const std::vector<Instruction>& program);
 
 // Deepest FOR nesting level in a program (0 if it has no loops).
 int maxLoopDepth(const std::vector<Instruction>& program);
+
+// Memory address as upper-case hex with a 0x prefix, e.g. "0x1F4".
+std::string hexAddress(uint64_t address);

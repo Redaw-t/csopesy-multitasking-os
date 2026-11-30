@@ -606,6 +606,90 @@ void testMemoryPaging() {
           "single frame: straddling read completes");
 }
 
+// Runs a process to completion on core 0 and returns how many steps were page faults.
+uint64_t runCountingFaults(Process& p) {
+    uint64_t faults = 0;
+    for (int guard = 0; !p.isFinished() && guard < 100000; ++guard) {
+        faults += p.executeNext(0).kind == StepOutcome::Kind::PageFault ? 1 : 0;
+    }
+    return faults;
+}
+
+void testProcessMemory() {
+    std::cout << "process: memory\n";
+    auto mem = std::make_shared<MemoryManager>(1024, 64);
+    std::vector<Instruction> prog = {
+        Instruction::declare("varA", 10),
+        Instruction::declare("varB", 5),
+        Instruction::add("varA", Operand::variable("varA"), Operand::variable("varB")),
+        Instruction::write(0x100, Operand::variable("varA")),
+        Instruction::read("varC", 0x100),
+        Instruction::read("varD", 0x180),
+        Instruction::print("Result: ", "varC"),
+        Instruction::print("Unwritten: ", "varD"),
+    };
+    Process p(1, "faulty_process", std::move(prog));
+    p.attachMemory(mem, 512);
+    check(p.memorySize() == 512 && p.snapshot().memorySize == 512, "memory size recorded");
+    check(p.executeNext(0).kind == StepOutcome::Kind::PageFault, "first DECLARE faults in the symbol table");
+    check(p.executedInstructions() == 0, "faulting instruction is not counted");
+    check(p.executeNext(0).kind == StepOutcome::Kind::Executed && p.variable("varA") == 10,
+          "DECLARE restarted after the fault");
+    p.executeNext(0);
+    p.executeNext(0);
+    check(p.variable("varA") == 15, "ADD on variables stored in memory");
+    p.executeNext(0);  // WRITE faults in page 4
+    check(mem->isResident(1, 4), "WRITE brings in the page of its address");
+    const uint64_t faults = runCountingFaults(p);
+    const auto logs = p.logs();
+    check(logs.size() == 2 && logs[0].message == "Result: 15", "READ returns what WRITE stored");
+    check(logs.size() == 2 && logs[1].message == "Unwritten: 0", "READ of unwritten memory returns 0");
+    check(faults >= 1 && p.executedInstructions() == 8, "every instruction ran once despite faults");
+    check(mem->processes().empty() && mem->stats().usedFrames == 0, "finished process frees its memory");
+
+    std::vector<Instruction> many;
+    for (int i = 0; i < 33; ++i) {
+        many.push_back(Instruction::declare("v" + std::to_string(i), static_cast<uint16_t>(i + 1)));
+    }
+    many.push_back(Instruction::print("last: ", "v32"));
+    many.push_back(Instruction::print("first: ", "v0"));
+    Process full(2, "full", std::move(many));
+    full.attachMemory(mem, 64);
+    runCountingFaults(full);
+    const auto fullLogs = full.logs();
+    check(fullLogs.size() == 2 && fullLogs[0].message == "last: 0", "33rd variable declaration ignored");
+    check(fullLogs.size() == 2 && fullLogs[1].message == "first: 1", "first 32 variables kept");
+}
+
+void testAccessViolation() {
+    std::cout << "process: access violation\n";
+    auto mem = std::make_shared<MemoryManager>(1024, 64);
+    Process p(3, "bad", {Instruction::declare("x", 1), Instruction::write(0x1000, Operand::value(5)),
+                         Instruction::print("never")});
+    p.attachMemory(mem, 256);
+    StepOutcome last;
+    for (int i = 0; i < 10 && !p.isFinished(); ++i) {
+        last = p.executeNext(0);
+    }
+    check(last.kind == StepOutcome::Kind::Violation, "out of range WRITE is a violation");
+    check(p.isFinished() && p.logs().empty(), "process shut down before later instructions");
+    const auto v = p.violation();
+    check(v.has_value() && v->address == 0x1000 && v->when != 0, "violation address and time recorded");
+    check(mem->processes().empty(), "shut down process frees its memory");
+
+    Process edge(4, "edge", {Instruction::write(0xFE, Operand::value(1)), Instruction::read("x", 0xFF)});
+    edge.attachMemory(mem, 256);
+    runCountingFaults(edge);
+    check(edge.violation().has_value() && edge.violation()->address == 0xFF && edge.executedInstructions() == 1,
+          "last 2 bytes are valid, a value starting at the last byte is not");
+
+    Process noMemory(5, "plain", {Instruction::read("x", 0x0)});
+    check(noMemory.executeNext(0).kind == StepOutcome::Kind::Violation, "READ without memory is a violation");
+    check(Instruction::read("x", 0x500).toString() == "READ(x, 0x500)" &&
+              Instruction::write(0x1F4, Operand::variable("x")).toString() == "WRITE(0x1F4, x)",
+          "READ / WRITE toString");
+}
+
 void testConsoleGating() {
     std::cout << "console gating\n";
     std::istringstream in("screen -ls\nfoo\nexit\n");
@@ -640,6 +724,8 @@ int main() {
     testFastShutdown();
     testMemoryAccess();
     testMemoryPaging();
+    testProcessMemory();
+    testAccessViolation();
     testConsoleGating();
     testConsoleScreen();
     testConsoleReport();

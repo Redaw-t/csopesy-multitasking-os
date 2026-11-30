@@ -58,7 +58,7 @@ void MemoryManager::removeProcess(uint32_t pid) {
 MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, address, space);
+    const Access access = prepareLocked(pid, {address}, space);
     if (access != Access::Ok) {
         return access;
     }
@@ -71,7 +71,7 @@ MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint
 MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, address, space);
+    const Access access = prepareLocked(pid, {address}, space);
     if (access != Access::Ok) {
         return access;
     }
@@ -80,16 +80,51 @@ MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uin
     return Access::Ok;
 }
 
-MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, uint64_t address, Space*& space) {
+MemoryManager::Access MemoryManager::ensureResident(uint32_t pid, const std::vector<uint64_t>& addresses) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    Space* space = nullptr;
+    return prepareLocked(pid, addresses, space);
+}
+
+uint16_t MemoryManager::peek16(uint32_t pid, uint64_t address) const {
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = spaces_.find(pid);
     if (it == spaces_.end() || address >= it->second.sizeBytes || it->second.sizeBytes - address < 2) {
+        return 0;
+    }
+    uint16_t value = 0;
+    for (uint64_t i = 0; i < 2; ++i) {
+        const uint64_t page = (address + i) / frameBytes_;
+        const uint64_t offset = (address + i) % frameBytes_;
+        uint8_t byte = 0;
+        if (it->second.frameOf[page] != kNoFrame) {
+            byte = physical_[static_cast<uint64_t>(it->second.frameOf[page]) * frameBytes_ + offset];
+        } else if (const auto stored = store_.find(PageKey{pid, page}); stored != store_.end()) {
+            byte = stored->second[offset];
+        }
+        value = static_cast<uint16_t>(value | (byte << (8 * i)));
+    }
+    return value;
+}
+
+MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses,
+                                                   Space*& space) {
+    const auto it = spaces_.find(pid);
+    if (it == spaces_.end()) {
         return Access::Violation;
     }
     space = &it->second;
 
-    std::vector<uint64_t> needed = {address / frameBytes_};
-    if ((address + 1) / frameBytes_ != needed[0]) {
-        needed.push_back((address + 1) / frameBytes_);  // the value straddles two pages
+    std::vector<uint64_t> needed;
+    for (const uint64_t address : addresses) {
+        if (address >= space->sizeBytes || space->sizeBytes - address < 2) {
+            return Access::Violation;
+        }
+        for (const uint64_t page : {address / frameBytes_, (address + 1) / frameBytes_}) {
+            if (std::find(needed.begin(), needed.end(), page) == needed.end()) {
+                needed.push_back(page);  // a value can straddle two pages
+            }
+        }
     }
     std::vector<uint64_t> missing;
     for (const uint64_t page : needed) {
@@ -100,8 +135,8 @@ MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, uint64_t addres
     if (missing.empty()) {
         return Access::Ok;
     }
-    // With a single frame, both pages of a straddling value can never be resident together;
-    // once one of them is in, byteLocked() swaps the other in as the bytes are touched.
+    // With fewer frames than pages needed, they can never all be resident together; once some
+    // of them are in, byteLocked() swaps the others in as the bytes are touched.
     if (frames_.size() < needed.size() && missing.size() < needed.size()) {
         return Access::Ok;
     }

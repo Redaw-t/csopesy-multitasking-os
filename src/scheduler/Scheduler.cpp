@@ -204,6 +204,7 @@ void Scheduler::handleOutcomesLocked() {
         if (core.executed) {
             switch (core.outcome.kind) {
                 case StepOutcome::Kind::Finished:
+                case StepOutcome::Kind::Violation:  // shut down; listed with the finished processes
                     finished_.push_back(core.process);
                     core.process.reset();
                     continue;
@@ -216,6 +217,10 @@ void Scheduler::handleOutcomesLocked() {
                     continue;
                 case StepOutcome::Kind::Executed:
                     core.delayLeft = config_.delayPerExec;
+                    break;
+                case StepOutcome::Kind::PageFault:
+                    // The fault used this tick; the process keeps its core and retries the
+                    // instruction next tick. No delay-per-exec, since nothing was executed.
                     break;
             }
         }

@@ -63,6 +63,14 @@ public:
     Access read16(uint32_t pid, uint64_t address, uint16_t& value);
     Access write16(uint32_t pid, uint64_t address, uint16_t value);
 
+    // Pages in everything the uint16 values at these addresses touch, all in one page fault.
+    // Ok if they were already resident; Violation if any address is outside the process.
+    Access ensureResident(uint32_t pid, const std::vector<uint64_t>& addresses);
+
+    // Reads a uint16 without faulting (from its frame or the backing store), for inspection.
+    // 0 if the address was never written or is invalid.
+    uint16_t peek16(uint32_t pid, uint64_t address) const;
+
     // Rewrites the backing store file if any page was paged out or dropped since the last flush.
     void flushBackingStore();
     const std::string& backingStorePath() const { return backingStorePath_; }
@@ -91,14 +99,13 @@ private:
 
     using PageKey = std::pair<uint32_t, uint64_t>;  // (pid, page)
 
-    // Checks the bytes [address, address + 2) and pages in whatever is missing.
+    // Checks the bytes [address, address + 2) of every address and pages in whatever is missing.
     // Returns Ok only when every byte is resident.
-    Access prepareLocked(uint32_t pid, uint64_t address, Space*& space);
+    Access prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses, Space*& space);
     void pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep);
     std::size_t takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep);
     void evictLocked(std::size_t frame);
     uint8_t& byteLocked(uint32_t pid, Space& space, uint64_t address);
-    void writeFileLocked();
 
     const uint64_t frameBytes_;
     const std::string backingStorePath_;
