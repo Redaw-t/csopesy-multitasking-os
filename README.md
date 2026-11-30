@@ -182,6 +182,10 @@ batch-process-freq 1
 min-ins 1000
 max-ins 2000
 delay-per-exec 0
+max-overall-mem 16384
+mem-per-frame 256
+min-mem-per-proc 1024
+max-mem-per-proc 4096
 ```
 
 | Parameter | Range | Description |
@@ -193,6 +197,10 @@ delay-per-exec 0
 | `min-ins` | 1 – 2³² | Minimum instructions per process |
 | `max-ins` | 1 – 2³² | Maximum instructions per process |
 | `delay-per-exec` | 0 – 2³² | Busy-wait ticks after each instruction (`delays-per-exec` also accepted) |
+| `max-overall-mem` | 2⁶ – 2¹⁶, power of 2 | Physical memory in bytes |
+| `mem-per-frame` | 2⁶ – 2¹⁶, power of 2 | Frame size in bytes (also the page size); frames = `max-overall-mem / mem-per-frame` |
+| `min-mem-per-proc` | 2⁶ – 2¹⁶, power of 2 | Smallest memory a generated process can get |
+| `max-mem-per-proc` | 2⁶ – 2¹⁶, power of 2 | Largest memory a generated process can get |
 | `tick-ms` | 0 – 1000 | *Optional, default 10.* Real milliseconds per CPU tick (0 = as fast as possible) |
 
 `initialize` looks for `config.txt` in this order:

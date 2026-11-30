@@ -47,7 +47,8 @@ void testConfigParsing() {
     std::cout << "config parsing\n";
     const auto ok = ConfigLoader::loadFromString(
         "num-cpu 8\nscheduler \"fcfs\"\nquantum-cycles 3\nbatch-process-freq 2\n"
-        "min-ins 10\nmax-ins 20\ndelays-per-exec 4\n");
+        "min-ins 10\nmax-ins 20\ndelays-per-exec 4\n"
+        "max-overall-mem 1024\nmem-per-frame 64\nmin-mem-per-proc 128\nmax-mem-per-proc 512\n");
     check(ok.ok, "valid config loads");
     check(ok.warnings.empty(), "valid config has no warnings");
     check(ok.config.numCpu == 8, "num-cpu parsed");
@@ -79,6 +80,18 @@ void testConfigParsing() {
     const auto partial = ConfigLoader::loadFromString("num-cpu 2");
     check(partial.ok && !partial.warnings.empty(), "missing keys produce warnings and defaults");
     check(partial.config.maxIns == 2000, "default max-ins kept");
+
+    check(ok.config.maxOverallMem == 1024 && ok.config.memPerFrame == 64, "max-overall-mem / mem-per-frame parsed");
+    check(ok.config.minMemPerProc == 128 && ok.config.maxMemPerProc == 512, "min/max-mem-per-proc parsed");
+    check(ConfigLoader::loadFromString("max-overall-mem 65536 mem-per-frame 64").ok, "2^6 and 2^16 accepted");
+    check(!ConfigLoader::loadFromString("mem-per-frame 32").ok, "memory below 64 rejected");
+    check(!ConfigLoader::loadFromString("max-overall-mem 131072").ok, "memory above 65536 rejected");
+    check(!ConfigLoader::loadFromString("min-mem-per-proc 100").ok, "memory not a power of 2 rejected");
+    check(!ConfigLoader::loadFromString("min-mem-per-proc 4096 max-mem-per-proc 1024").ok,
+          "min-mem-per-proc > max-mem-per-proc rejected");
+    check(!ConfigLoader::loadFromString("max-overall-mem 128 mem-per-frame 256").ok,
+          "frame larger than memory rejected");
+    check(isValidMemorySize(256) && !isValidMemorySize(0) && !isValidMemorySize(96), "isValidMemorySize");
 }
 
 void testCommandParser() {

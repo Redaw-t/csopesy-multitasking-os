@@ -67,15 +67,25 @@ const std::map<std::string, std::string>& keyAliases() {
         {"delay-per-exec", "delay-per-exec"},
         {"delays-per-exec", "delay-per-exec"},
         {"tick-ms", "tick-ms"},
+        {"max-overall-mem", "max-overall-mem"},
+        {"mem-per-frame", "mem-per-frame"},
+        {"min-mem-per-proc", "min-mem-per-proc"},
+        {"max-mem-per-proc", "max-mem-per-proc"},
     };
     return aliases;
 }
 
 const std::vector<std::string>& canonicalKeys() {
-    static const std::vector<std::string> keys = {"num-cpu",        "scheduler", "quantum-cycles",
-                                                  "batch-process-freq", "min-ins", "max-ins",
-                                                  "delay-per-exec"};
+    static const std::vector<std::string> keys = {"num-cpu",          "scheduler",        "quantum-cycles",
+                                                  "batch-process-freq", "min-ins",        "max-ins",
+                                                  "delay-per-exec",   "max-overall-mem",  "mem-per-frame",
+                                                  "min-mem-per-proc", "max-mem-per-proc"};
     return keys;
+}
+
+bool isMemoryKey(const std::string& key) {
+    return key == "max-overall-mem" || key == "mem-per-frame" || key == "min-mem-per-proc" ||
+           key == "max-mem-per-proc";
 }
 
 }  // namespace
@@ -138,6 +148,24 @@ ConfigLoadResult ConfigLoader::loadFromString(const std::string& text) {
             continue;
         }
 
+        if (isMemoryKey(key)) {
+            if (!isValidMemorySize(value)) {
+                result.errors.push_back(key + " must be a power of 2 in the range [64, 65536] (got " +
+                                        std::to_string(value) + ").");
+                continue;
+            }
+            if (key == "max-overall-mem") {
+                cfg.maxOverallMem = value;
+            } else if (key == "mem-per-frame") {
+                cfg.memPerFrame = value;
+            } else if (key == "min-mem-per-proc") {
+                cfg.minMemPerProc = value;
+            } else {
+                cfg.maxMemPerProc = value;
+            }
+            continue;
+        }
+
         const uint64_t minAllowed = (key == "delay-per-exec" || key == "tick-ms") ? 0 : 1;
         uint64_t maxAllowed = kMaxValue;
         if (key == "num-cpu") {
@@ -177,6 +205,16 @@ ConfigLoadResult ConfigLoader::loadFromString(const std::string& text) {
     if (cfg.minIns > cfg.maxIns) {
         result.errors.push_back("min-ins (" + std::to_string(cfg.minIns) + ") cannot be greater than max-ins (" +
                                 std::to_string(cfg.maxIns) + ").");
+    }
+    if (cfg.minMemPerProc > cfg.maxMemPerProc) {
+        result.errors.push_back("min-mem-per-proc (" + std::to_string(cfg.minMemPerProc) +
+                                ") cannot be greater than max-mem-per-proc (" + std::to_string(cfg.maxMemPerProc) +
+                                ").");
+    }
+    if (cfg.memPerFrame > cfg.maxOverallMem) {
+        result.errors.push_back("mem-per-frame (" + std::to_string(cfg.memPerFrame) +
+                                ") cannot be greater than max-overall-mem (" + std::to_string(cfg.maxOverallMem) +
+                                ").");
     }
 
     result.ok = result.errors.empty();
@@ -224,6 +262,10 @@ ConfigLoadResult ConfigLoader::loadFromDefaultLocations() {
     }
     result.errors.push_back(std::string("Could not find ") + kFileName + ". Looked in:" + searched);
     return result;
+}
+
+bool isValidMemorySize(uint64_t bytes) {
+    return bytes >= 64 && bytes <= 65536 && (bytes & (bytes - 1)) == 0;
 }
 
 std::string ConfigLoader::schedulerName(SchedulerType type) {

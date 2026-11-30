@@ -146,6 +146,10 @@ void Console::printConfig() const {
     out_ << "  max-ins            " << config_.maxIns << "\n";
     out_ << "  delay-per-exec     " << config_.delayPerExec << "\n";
     out_ << "  tick-ms            " << config_.tickMs << "\n";
+    out_ << "  max-overall-mem    " << config_.maxOverallMem << "\n";
+    out_ << "  mem-per-frame      " << config_.memPerFrame << "\n";
+    out_ << "  min-mem-per-proc   " << config_.minMemPerProc << "\n";
+    out_ << "  max-mem-per-proc   " << config_.maxMemPerProc << "\n";
 }
 
 void Console::cmdExit(const std::vector<std::string>& /*args*/) { running_ = false; }
