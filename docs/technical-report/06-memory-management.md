@@ -90,12 +90,32 @@ restart is always safe.
 
 ## Page Replacement (FIFO)
 
-When no frame is free, the victim is the frame whose page was loaded longest ago, skipping pages
-the faulting instruction itself needs. The victim's bytes are copied to the backing store, its
-page table entry is cleared, and one **page out** is counted.
+When no frame is free, the victim is chosen in FIFO order (the page loaded longest ago first):
 
-With a single frame, an instruction that needs two pages can never have both resident; in that
-case the bytes are accessed one page at a time, swapping pages as needed, so it still completes.
+1. pages of processes that are off the CPU, and the faulting process's own pages that the
+   current instruction does not need;
+2. otherwise, a spare frame of a running process that holds more than one.
+
+A running process's **last frame is never taken**. The victim's bytes are copied to the backing
+store, its page table entry is cleared, and one **page out** is counted.
+
+When the process cannot get another frame for an instruction that needs two pages (for example,
+a single frame in total), the bytes are accessed one page at a time, swapping pages as needed,
+so it still completes.
+
+## Memory and Dispatching
+
+A process may only hold a CPU core while it owns at least one frame. When the scheduler
+dispatches a process, `MemoryManager::reserveFrame()` checks for a frame: one it already holds,
+a free one, one of a process off the CPU, or a spare of a running process. If there is one, the
+process's page 0 (its symbol table) is loaded into it and the process runs. If not, the process
+waits at the front of the ready queue and the remaining cores stay idle for that tick. When a
+process leaves its core (SLEEP, RR preemption), its pages stay loaded but become evictable, so
+the next process can take its frame.
+
+With frames ≥ cores this never holds anything back. With fewer frames than cores, only as many
+processes run as there are frames; with one frame, exactly one process runs and CPU utilization
+is 1 / num-cpu.
 
 ---
 

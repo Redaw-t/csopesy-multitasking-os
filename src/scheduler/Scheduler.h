@@ -50,7 +50,9 @@ struct SchedulerSnapshot {
 //
 // Every process it creates gets an address space in the shared MemoryManager. A process that
 // page-faults keeps its core and retries the instruction on the next tick, so memory is only
-// allocated and paged while a process holds a core.
+// allocated and paged while a process holds a core. A process is only dispatched if it can own a
+// frame (MemoryManager::reserveFrame), so with little memory some cores stay idle instead of
+// every core fighting over the same frames.
 class Scheduler {
 public:
     // Physical memory is max-overall-mem bytes in frames of mem-per-frame bytes. The backing

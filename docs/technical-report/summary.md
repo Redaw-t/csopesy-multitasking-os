@@ -177,8 +177,10 @@ access ─► page resident? ──yes──► read / write
 
 ### Slide 11: Replacement and Backing Store
 
-- **FIFO**: frames are queued in load order; the victim is the oldest, skipping pages the
-  faulting instruction itself needs
+- **FIFO**: frames are queued in load order; the victim is the oldest page of a process off the
+  CPU (or the faulting process's own unneeded page), then a running process's spare frame
+- A process holds a core only if it owns a frame, and a running process's **last frame is never
+  taken**: with 1 frame and 16 cores, 1 process runs and utilization is about 6%
 - Evicted pages are written to `csopesy-backing-store.txt` (refreshed every 10 ticks):
 
 ```text

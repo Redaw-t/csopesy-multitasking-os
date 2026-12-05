@@ -449,6 +449,80 @@ void testGeneratedMemory() {
     check(stats.usedFrames == 0 && s.memory().processes().empty(), "all memory released at the end");
 }
 
+void testFrameReservation() {
+    std::cout << "memory: frame reservation\n";
+    MemoryManager mem(128, 64);  // 2 frames
+    mem.addProcess(1, "a", 64);
+    mem.addProcess(2, "b", 64);
+    mem.addProcess(3, "c", 64);
+    check(mem.reserveFrame(1) && mem.reserveFrame(2), "first two running processes get a frame each");
+    check(mem.isResident(1, 0) && mem.isResident(2, 0), "reservation loads page 0");
+    check(!mem.reserveFrame(3), "no frame without taking a running process's last one");
+    mem.leaveCore(1);
+    check(mem.reserveFrame(3) && !mem.isResident(1, 0), "a process off the CPU gives up its frame");
+    check(mem.reserveFrame(99), "a pid without memory is always allowed");
+
+    MemoryManager spare(128, 64);
+    spare.addProcess(1, "big", 128);
+    spare.addProcess(2, "small", 64);
+    spare.reserveFrame(1);
+    spare.write16(1, 0x40, 1);  // big now holds both frames
+    check(spare.reserveFrame(2) && spare.isResident(2, 0), "a running process's spare frame can be taken");
+    check(spare.processes()[0].residentBytes == 64, "it keeps its last frame");
+
+    MemoryManager both(128, 64);
+    both.addProcess(1, "a", 128);
+    both.addProcess(2, "b", 64);
+    both.reserveFrame(1);
+    both.reserveFrame(2);
+    check(both.write16(1, 0x40, 7) == MemoryManager::Access::PageFault, "running process faults on a new page");
+    check(both.isResident(1, 1) && !both.isResident(1, 0) && both.isResident(2, 0),
+          "it swaps out its own page, never another running process's last frame");
+}
+
+void testMemoryAwareDispatch() {
+    std::cout << "scheduler: memory-aware dispatch\n";
+    Config one = testConfig(SchedulerType::RR, 4);  // quantum 2
+    one.maxOverallMem = 256;
+    one.memPerFrame = 256;  // a single frame, every process exactly one page
+    Scheduler s(one);
+    std::vector<std::shared_ptr<Process>> procs;
+    for (int i = 0; i < 4; ++i) {
+        procs.push_back(s.createProcess("q" + std::to_string(i), 256, declares(6)));
+    }
+    ticks(s, 1);
+    SchedulerSnapshot snap = s.snapshot();
+    check(snap.busyCores == 1 && snap.readyCount == 3, "one frame: only one process runs, other cores idle");
+    check(report::cpuUtilizationPercent(snap) == 25, "utilization below 100%");
+    ticks(s, 2);
+    check(s.snapshot().running.size() == 1 && s.snapshot().running[0].process != procs[0],
+          "RR hands the frame to the next process");
+    ticks(s, 200);
+    bool allDone = true;
+    for (const auto& p : procs) {
+        allDone = allDone && p->isFinished() && p->executedInstructions() == 6;
+    }
+    check(allDone && s.snapshot().busyCores == 0, "every process finishes, no deadlock");
+
+    Config two = testConfig(SchedulerType::FCFS, 2);
+    two.maxOverallMem = 512;
+    two.memPerFrame = 256;  // 2 frames, processes of 2 pages each
+    Scheduler t(two);
+    std::vector<Instruction> prog;
+    for (int i = 0; i < 20; ++i) {
+        prog.push_back(Instruction::write(0x100, Operand::value(static_cast<uint16_t>(i))));
+        prog.push_back(Instruction::declare("x", static_cast<uint16_t>(i)));
+    }
+    auto p1 = t.createProcess("p1", 512, prog);
+    auto p2 = t.createProcess("p2", 512, prog);
+    ticks(t, 1);
+    check(t.snapshot().busyCores == 2, "two frames: both processes run");
+    ticks(t, 400);
+    const MemoryStats stats = t.memory().stats();
+    check(p1->isFinished() && p2->isFinished() && !p1->violation() && !p2->violation(), "both finish");
+    check(stats.pagedOut >= 20, "each swaps its own pages through its one frame");
+}
+
 void testThreadedRun() {
     std::cout << "scheduler: threaded run\n";
     Config cfg = testConfig(SchedulerType::RR, 4);
@@ -942,6 +1016,8 @@ int main() {
     testSleepScheduling();
     testBatchGeneration();
     testGeneratedMemory();
+    testFrameReservation();
+    testMemoryAwareDispatch();
     testThreadedRun();
     testUnloadReload();
     testUtilizationReport();

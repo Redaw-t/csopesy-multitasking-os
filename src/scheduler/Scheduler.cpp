@@ -200,6 +200,11 @@ void Scheduler::dispatchLocked() {
         if (core.process) {
             continue;
         }
+        // A process can only hold a core if it owns a frame. When none can be had, it waits at
+        // the front of the queue and the remaining cores stay idle until memory frees up.
+        if (!memory_->reserveFrame(ready_.front()->id())) {
+            break;
+        }
         core.process = ready_.front();
         ready_.pop_front();
         core.quantumUsed = 0;
@@ -229,6 +234,7 @@ void Scheduler::handleOutcomesLocked() {
                     // SLEEP(X): the process stays off the CPU for the next X ticks.
                     core.process->setState(ProcessState::Sleeping);
                     core.process->unloadProgram();
+                    memory_->leaveCore(core.process->id());
                     sleeping_.push_back(SleepingEntry{now + 1 + core.outcome.sleepTicks, core.process});
                     core.process.reset();
                     continue;
@@ -249,6 +255,7 @@ void Scheduler::handleOutcomesLocked() {
                 core.process->setPendingDelay(core.delayLeft);
                 core.process->setState(ProcessState::Ready);
                 core.process->unloadProgram();
+                memory_->leaveCore(core.process->id());
                 ready_.push_back(core.process);
                 core.process.reset();
             }

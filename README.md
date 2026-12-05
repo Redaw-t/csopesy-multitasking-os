@@ -262,6 +262,9 @@ with a memory access violation.
   instruction is restarted on the next tick. All pages an instruction needs are brought in
   by one fault.
 - When no frame is free, the page loaded longest ago is evicted (**FIFO**) to the backing store.
+- A process on a CPU core always owns at least one frame, and other processes can't take a
+  running process's last frame. A waiting process is only given a core if it can get a frame,
+  so with very little memory some cores stay idle (e.g. one frame means one running process).
 - The backing store is **`csopesy-backing-store.txt`** next to `config.txt`: a hex dump of every
   page currently paged out, refreshed every 10 ticks. A process's pages and frames are
   released when it finishes or is shut down.

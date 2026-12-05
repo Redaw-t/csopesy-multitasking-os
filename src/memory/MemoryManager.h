@@ -4,6 +4,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -38,6 +39,12 @@ struct ProcessMemory {
 // frame, evicting the oldest loaded page (FIFO) to the backing store when none is free. The
 // faulting access is not performed; the caller retries it, as the instruction is restarted.
 //
+// A process on a CPU core always owns at least one frame: reserveFrame() gives it one when it is
+// dispatched (or reports that none can be had, so it must wait), and no other process may evict
+// the last frame of a process that is on a core. Victims are taken oldest first from pages of
+// processes off the CPU and the faulting process's own pages, then from running processes that
+// hold more than one frame.
+//
 // The backing store is kept in memory and mirrored to a text file by flushBackingStore().
 // All public methods are thread-safe.
 class MemoryManager {
@@ -58,6 +65,14 @@ public:
     void addProcess(uint32_t pid, const std::string& name, uint64_t sizeBytes);
     // Frees the process's frames and drops its pages from the backing store.
     void removeProcess(uint32_t pid);
+
+    // Called when the process is about to be given a CPU core. Makes sure it owns a frame (loading
+    // its page 0 into a free or evictable one if it holds none) and marks it as running. False if
+    // no frame can be had without taking another running process's last one; it must then wait.
+    // A pid with no address space is always allowed.
+    bool reserveFrame(uint32_t pid);
+    // Called when the process leaves its core. Its pages stay loaded but may now be evicted.
+    void leaveCore(uint32_t pid);
 
     // What a read / write does when a page it touches is not resident.
     enum class OnMissing {
@@ -96,6 +111,8 @@ private:
         std::string name;
         uint64_t sizeBytes = 0;
         std::vector<int64_t> frameOf;  // per page: frame index or kNoFrame
+        uint64_t framesHeld = 0;       // pages currently in frames
+        bool running = false;          // on a CPU core: its last frame cannot be taken
     };
 
     struct Frame {
@@ -113,6 +130,9 @@ private:
                          OnMissing onMissing = OnMissing::Fault);
     void pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep);
     std::size_t takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep);
+    // A free frame, or the frame to evict for pid without touching the pages in keep or the last
+    // frame of a running process. nullopt if there is none.
+    std::optional<std::size_t> findFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) const;
     void evictLocked(std::size_t frame);
     uint8_t& byteLocked(uint32_t pid, Space& space, uint64_t address);
 
