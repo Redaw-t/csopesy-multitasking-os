@@ -88,7 +88,13 @@ void testConfigParsing() {
     check(ok.config.maxOverallMem == 1024 && ok.config.memPerFrame == 64, "max-overall-mem / mem-per-frame parsed");
     check(ok.config.minMemPerProc == 128 && ok.config.maxMemPerProc == 512, "min/max-mem-per-proc parsed");
     check(ConfigLoader::loadFromString("max-overall-mem 65536 mem-per-frame 64").ok, "2^6 and 2^16 accepted");
-    check(!ConfigLoader::loadFromString("mem-per-frame 32").ok, "memory below 64 rejected");
+    check(!ConfigLoader::loadFromString("max-overall-mem 32").ok, "memory below 64 rejected");
+    check(ConfigLoader::loadFromString("mem-per-frame 8").ok && ConfigLoader::loadFromString("mem-per-frame 1").ok,
+          "mem-per-frame accepts powers of 2 down to 2^0");
+    check(!ConfigLoader::loadFromString("mem-per-frame 0").ok && !ConfigLoader::loadFromString("mem-per-frame 12").ok &&
+              !ConfigLoader::loadFromString("mem-per-frame 131072").ok,
+          "mem-per-frame 0, non-powers of 2 and above 2^16 rejected");
+    check(!ConfigLoader::loadFromString("min-mem-per-proc 8").ok, "process memory below 64 still rejected");
     check(!ConfigLoader::loadFromString("max-overall-mem 131072").ok, "memory above 65536 rejected");
     check(!ConfigLoader::loadFromString("min-mem-per-proc 100").ok, "memory not a power of 2 rejected");
     check(!ConfigLoader::loadFromString("min-mem-per-proc 4096 max-mem-per-proc 1024").ok,
