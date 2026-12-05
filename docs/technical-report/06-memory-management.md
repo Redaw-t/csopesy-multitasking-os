@@ -18,7 +18,8 @@ All four must be powers of 2 in [64, 65536]. `initialize` also rejects
 `min-mem-per-proc > max-mem-per-proc` and `mem-per-frame > max-overall-mem`.
 The number of frames is `max-overall-mem / mem-per-frame`. A generated process rolls a power of
 2 between the two limits; `screen -s` / `screen -c` take the size from the command (with no
-size, `screen -s` rolls one and `screen -c` uses `max-mem-per-proc`).
+size, `screen -s` rolls one and `screen -c` uses 65536 bytes, the largest allowed, so the spec's
+example can write to `0x500` even when `max-mem-per-proc` is smaller).
 
 ---
 

@@ -156,7 +156,7 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 |---------|-------------|
 | `initialize` | Load `config.txt` and start the CPU scheduler |
 | `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 64 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
-| `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets `max-mem-per-proc` bytes |
+| `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets 65536 bytes, the largest allowed |
 | `screen -r <name>` | Re-open the screen of a process that has not finished. A process shut down by a memory access violation prints when and at which address it happened |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
 | `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
@@ -199,7 +199,7 @@ max-mem-per-proc 4096
 |-----------|-------|-------------|
 | `num-cpu` | 1 – 128 | Number of CPU cores |
 | `scheduler` | `"fcfs"` or `"rr"` | Scheduling algorithm |
-| `quantum-cycles` | 1 – 2³² | Round Robin time slice, in CPU ticks |
+| `quantum-cycles` | 0 – 2³² | Round Robin time slice, in CPU ticks (0 acts as 1; unused by FCFS) |
 | `batch-process-freq` | 1 – 2³² | A new process is generated every N ticks during `scheduler-start` |
 | `min-ins` | 1 – 2³² | Minimum instructions per process |
 | `max-ins` | 1 – 2³² | Maximum instructions per process |

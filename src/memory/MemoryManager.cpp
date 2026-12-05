@@ -55,10 +55,10 @@ void MemoryManager::removeProcess(uint32_t pid) {
     spaces_.erase(it);
 }
 
-MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value) {
+MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value, OnMissing onMissing) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, {address}, space);
+    const Access access = prepareLocked(pid, {address}, space, onMissing);
     if (access != Access::Ok) {
         return access;
     }
@@ -68,10 +68,10 @@ MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint
     return Access::Ok;
 }
 
-MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value) {
+MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value, OnMissing onMissing) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, {address}, space);
+    const Access access = prepareLocked(pid, {address}, space, onMissing);
     if (access != Access::Ok) {
         return access;
     }
@@ -108,7 +108,7 @@ uint16_t MemoryManager::peek16(uint32_t pid, uint64_t address) const {
 }
 
 MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses,
-                                                   Space*& space) {
+                                                   Space*& space, OnMissing onMissing) {
     const auto it = spaces_.find(pid);
     if (it == spaces_.end()) {
         return Access::Violation;
@@ -125,6 +125,9 @@ MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vect
                 needed.push_back(page);  // a value can straddle two pages
             }
         }
+    }
+    if (onMissing == OnMissing::LoadInPlace) {
+        return Access::Ok;  // byteLocked() pages in whatever is missing
     }
     std::vector<uint64_t> missing;
     for (const uint64_t page : needed) {
@@ -196,7 +199,7 @@ void MemoryManager::evictLocked(std::size_t frame) {
 uint8_t& MemoryManager::byteLocked(uint32_t pid, Space& space, uint64_t address) {
     const uint64_t page = address / frameBytes_;
     if (space.frameOf[page] == kNoFrame) {
-        pageInLocked(pid, space, page, {page});  // only in the single-frame case, see prepareLocked()
+        pageInLocked(pid, space, page, {page});  // LoadInPlace, or the single-frame case in prepareLocked()
     }
     const auto frame = static_cast<uint64_t>(space.frameOf[page]);
     return physical_[frame * frameBytes_ + address % frameBytes_];

@@ -59,9 +59,16 @@ public:
     // Frees the process's frames and drops its pages from the backing store.
     void removeProcess(uint32_t pid);
 
+    // What a read / write does when a page it touches is not resident.
+    enum class OnMissing {
+        Fault,        // page it in and return PageFault without accessing anything
+        LoadInPlace,  // page it in and complete the access; for an instruction whose page fault
+                      // was already taken by ensureResident()
+    };
+
     // Reads / writes a little-endian uint16 at a byte address of the process.
-    Access read16(uint32_t pid, uint64_t address, uint16_t& value);
-    Access write16(uint32_t pid, uint64_t address, uint16_t value);
+    Access read16(uint32_t pid, uint64_t address, uint16_t& value, OnMissing onMissing = OnMissing::Fault);
+    Access write16(uint32_t pid, uint64_t address, uint16_t value, OnMissing onMissing = OnMissing::Fault);
 
     // Pages in everything the uint16 values at these addresses touch, all in one page fault.
     // Ok if they were already resident; Violation if any address is outside the process.
@@ -99,9 +106,11 @@ private:
 
     using PageKey = std::pair<uint32_t, uint64_t>;  // (pid, page)
 
-    // Checks the bytes [address, address + 2) of every address and pages in whatever is missing.
-    // Returns Ok only when every byte is resident.
-    Access prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses, Space*& space);
+    // Checks the bytes [address, address + 2) of every address. With OnMissing::Fault it pages in
+    // whatever is missing and returns Ok only when every byte was already resident; with
+    // LoadInPlace it only checks the range and byteLocked() pages in as the bytes are touched.
+    Access prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses, Space*& space,
+                         OnMissing onMissing = OnMissing::Fault);
     void pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep);
     std::size_t takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep);
     void evictLocked(std::size_t frame);

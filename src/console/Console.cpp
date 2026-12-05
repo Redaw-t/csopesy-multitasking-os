@@ -24,6 +24,7 @@ namespace {
 
 constexpr const char* kReportFileName = "csopesy-log.txt";
 constexpr const char* kBackingStoreFileName = "csopesy-backing-store.txt";
+constexpr uint64_t kMaxProcessMemory = 65536;  // 2^16, the largest process memory the spec allows
 constexpr const char* kPrompt = "root:\\> ";
 constexpr const char* kDivider = "------------------------------------------";
 
@@ -290,8 +291,9 @@ void Console::screenCustom(const std::string& line) {
         return;
     }
 
-    // Without a size (as in the spec's own example), use the largest a generated process can get.
-    uint64_t memorySize = config_.maxMemPerProc;
+    // Without a size (as in the spec's own example, which writes to 0x500), use the largest size
+    // the spec allows. min/max-mem-per-proc only apply to generated processes.
+    uint64_t memorySize = kMaxProcessMemory;
     if (!size.empty()) {
         const auto parsed = parseMemorySize(size);
         if (!parsed) {

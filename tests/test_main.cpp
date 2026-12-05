@@ -73,7 +73,7 @@ void testConfigParsing() {
     check(!ConfigLoader::loadFromString("num-cpu 129").ok, "num-cpu 129 rejected");
     check(ConfigLoader::loadFromString("num-cpu 128").ok, "num-cpu 128 accepted");
     check(!ConfigLoader::loadFromString("scheduler sjf").ok, "unknown scheduler rejected");
-    check(!ConfigLoader::loadFromString("quantum-cycles 0").ok, "quantum 0 rejected");
+    check(ConfigLoader::loadFromString("quantum-cycles 0").ok, "quantum 0 accepted");
     check(!ConfigLoader::loadFromString("min-ins 4294967297").ok, "value above 2^32 rejected");
     check(!ConfigLoader::loadFromString("min-ins -5").ok, "negative rejected");
     check(!ConfigLoader::loadFromString("min-ins abc").ok, "non-number rejected");
@@ -298,6 +298,16 @@ void testRoundRobin() {
     auto only = addTo(solo, "solo", declares(5));
     ticks(solo, 5);
     check(only->isFinished(), "a lone process is not stalled by quantum expiry");
+
+    Config zero = testConfig(SchedulerType::RR, 1);
+    zero.quantumCycles = 0;
+    Scheduler z(zero);
+    auto za = addTo(z, "A", declares(3));
+    auto zb = addTo(z, "B", declares(3));
+    ticks(z, 2);
+    check(za->executedInstructions() == 1 && zb->executedInstructions() == 1, "quantum 0 rotates like quantum 1");
+    ticks(z, 4);
+    check(za->isFinished() && zb->isFinished(), "quantum 0: both finish");
 }
 
 void testMultiCore() {
@@ -724,6 +734,22 @@ void testProcessMemory() {
     const auto fullLogs = full.logs();
     check(fullLogs.size() == 2 && fullLogs[0].message == "last: 0", "33rd variable declaration ignored");
     check(fullLogs.size() == 2 && fullLogs[1].message == "first: 1", "first 32 variables kept");
+
+    // A single frame: WRITE / READ need the symbol table page and the 0x500 page at once.
+    auto oneFrame = std::make_shared<MemoryManager>(256, 256);
+    auto program = InstructionParser::parse(
+        "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; "
+        "PRINT(\"Variable A: \" + varA); PRINT(\"Result: \" + varC)");
+    Process tight(3, "faulty_process", std::move(*program));
+    tight.attachMemory(oneFrame, 65536);
+    runCountingFaults(tight);
+    const auto tightLogs = tight.logs();
+    check(tight.isFinished() && !tight.violation() && tightLogs.size() == 2,
+          "single frame: instructions needing two pages still complete");
+    check(tightLogs.size() == 2 && tightLogs[0].message == "Variable A: 15" && tightLogs[1].message == "Result: 15",
+          "single frame: correct values");
+    check(oneFrame->stats().pagedIn == 3 && oneFrame->stats().pagedOut == 2,
+          "single frame: symbol table and 0x500 pages swapped in and out");
 }
 
 void testAccessViolation() {
