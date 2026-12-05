@@ -420,17 +420,17 @@ void testGeneratedMemory() {
     check(noMemoryOps, "no READ / WRITE without a memory size");
 
     Config cfg = testConfig(SchedulerType::RR, 2);
-    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes for processes of 128-256 bytes
+    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes for processes of 128-512 bytes
     cfg.memPerFrame = 64;
     cfg.minMemPerProc = 128;
-    cfg.maxMemPerProc = 256;
+    cfg.maxMemPerProc = 512;
     cfg.minIns = 50;
     cfg.maxIns = 50;
     Scheduler s(cfg);
-    auto fixed = s.createProcess("fixed", 256);
+    auto fixed = s.createProcess("fixed", 1024);
     auto rolled = s.createProcess("rolled");
-    check(fixed->memorySize() == 256, "screen -s style process gets the requested memory");
-    check(rolled->memorySize() >= 128 && rolled->memorySize() <= 256, "generated process memory rolled");
+    check(fixed->memorySize() == 1024, "screen -s style process gets the requested memory");
+    check(rolled->memorySize() >= 128 && rolled->memorySize() <= 512, "generated process memory rolled");
     s.startGenerating();
     ticks(s, 40);
     s.stopGenerating();
@@ -444,33 +444,6 @@ void testGeneratedMemory() {
     check(allDone, "every process finishes under memory pressure");
     check(stats.pagedIn > 0 && stats.pagedOut > 0, "pages paged in and out");
     check(stats.usedFrames == 0 && s.memory().processes().empty(), "all memory released at the end");
-}
-
-void testTooBigForMemory() {
-    std::cout << "scheduler: processes bigger than main memory\n";
-    Config cfg = testConfig(SchedulerType::RR, 2);
-    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes
-    cfg.memPerFrame = 64;
-    Scheduler s(cfg);
-    check(s.memory().fitsInMemory(256) && !s.memory().fitsInMemory(512), "fits only if pages <= frames");
-    auto big = s.createProcess("big", 512, declares(3));    // 8 pages, can never run
-    auto small = s.createProcess("small", 256, declares(3));  // queued behind it
-    ticks(s, 1);
-    check(s.snapshot().running.size() == 1 && s.snapshot().running[0].process == small,
-          "a too-big process is skipped; the one behind it runs");
-    ticks(s, 20);
-    const SchedulerSnapshot snap = s.snapshot();
-    check(small->isFinished() && big->executedInstructions() == 0 && !big->isFinished(),
-          "the too-big process never runs");
-    check(snap.busyCores == 0 && snap.readyCount == 1 && snap.tooBigCount == 1 &&
-              report::cpuUtilizationPercent(snap) == 0,
-          "only too-big processes left: 0% CPU");
-    const std::string vm = report::buildVmstat(snap, s.memory().stats());
-    check(vm.find("1   processes bigger than main memory (can never run)") != std::string::npos,
-          "vmstat marks processes that can never run");
-    check(s.memory().stats().pagedIn == 1 && s.memory().processes().size() == 1 &&
-              s.memory().processes()[0].residentBytes == 0,
-          "the too-big process never touches memory");
 }
 
 void testThreadedRun() {
@@ -969,7 +942,6 @@ int main() {
     testSleepScheduling();
     testBatchGeneration();
     testGeneratedMemory();
-    testTooBigForMemory();
     testThreadedRun();
     testUnloadReload();
     testUtilizationReport();

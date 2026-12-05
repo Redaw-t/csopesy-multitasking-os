@@ -191,8 +191,6 @@ Page size: 256 bytes | Pages stored: 536
 ```
 
 - A finished or shut-down process frees its frames and its backing store pages
-- A process bigger than main memory is never dispatched (its memory could never be allocated);
-  if every waiting process is too big, the CPU stays at 0%
 
 ### Slide 12: Memory Visualization
 

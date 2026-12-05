@@ -63,9 +63,6 @@ std::string buildVmstat(const SchedulerSnapshot& snapshot, const MemoryStats& me
     row(memory.freeBytes, "B", "free memory");
     row(snapshot.busyCores, " ", "active processes");
     row(snapshot.readyCount + snapshot.sleepingCount, " ", "inactive processes");
-    if (snapshot.tooBigCount > 0) {
-        row(snapshot.tooBigCount, " ", "processes bigger than main memory (can never run)");
-    }
     row(snapshot.idleCoreTicks, " ", "idle cpu ticks");
     row(snapshot.activeCoreTicks, " ", "active cpu ticks");
     row(snapshot.idleCoreTicks + snapshot.activeCoreTicks, " ", "total cpu ticks");

@@ -290,9 +290,8 @@ void Console::screenCustom(const std::string& line) {
         return;
     }
 
-    // Without a size (as in the spec's own example), use all of main memory, so the process always
-    // fits and can run (a process bigger than main memory never would).
-    uint64_t memorySize = config_.maxOverallMem;
+    // Without a size (as in the spec's own example), use the largest a generated process can get.
+    uint64_t memorySize = config_.maxMemPerProc;
     if (!size.empty()) {
         const auto parsed = parseMemorySize(size);
         if (!parsed) {

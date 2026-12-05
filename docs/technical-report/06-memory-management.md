@@ -18,7 +18,7 @@ All four must be powers of 2 in [1, 65536] (2^0 to 2^16). A process smaller than
 `min-mem-per-proc > max-mem-per-proc` and `mem-per-frame > max-overall-mem`.
 The number of frames is `max-overall-mem / mem-per-frame`. A generated process rolls a power of
 2 between the two limits; `screen -s` / `screen -c` take the size from the command (with no
-size, `screen -s` rolls one and `screen -c` uses `max-overall-mem`, so it always fits).
+size, `screen -s` rolls one and `screen -c` uses `max-mem-per-proc`).
 
 ---
 
@@ -95,15 +95,6 @@ page table entry is cleared, and one **page out** is counted.
 
 With a single frame, an instruction that needs two pages can never have both resident; in that
 case the bytes are accessed one page at a time, swapping pages as needed, so it still completes.
-
-## Processes Bigger Than Main Memory
-
-Memory is allocated when a process is given a CPU. A process with more pages than physical
-memory has frames (`size > max-overall-mem`) could never be allocated, so the scheduler never
-dispatches it: each free core takes the first waiting process that fits, skipping the ones that
-don't. Those wait forever. Smaller processes behind them still run, so the CPU only goes idle
-when every waiting process is too big; then CPU utilization is 0%, no pages move, and `vmstat`
-shows `processes bigger than main memory (can never run)`.
 
 ---
 

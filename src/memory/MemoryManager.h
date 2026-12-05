@@ -82,12 +82,6 @@ public:
     uint64_t frameBytes() const { return frameBytes_; }
     uint64_t totalFrames() const { return frames_.size(); }
 
-    // True if a process of sizeBytes has no more pages than there are frames. Memory is only
-    // allocated once a process is given a CPU, and a bigger process could never get it.
-    bool fitsInMemory(uint64_t sizeBytes) const {
-        return (sizeBytes + frameBytes_ - 1) / frameBytes_ <= frames_.size();
-    }
-
 private:
     static constexpr int64_t kNoFrame = -1;
 
