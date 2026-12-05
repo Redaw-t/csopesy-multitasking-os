@@ -18,8 +18,7 @@ All four must be powers of 2 in [1, 65536] (2^0 to 2^16). A process smaller than
 `min-mem-per-proc > max-mem-per-proc` and `mem-per-frame > max-overall-mem`.
 The number of frames is `max-overall-mem / mem-per-frame`. A generated process rolls a power of
 2 between the two limits; `screen -s` / `screen -c` take the size from the command (with no
-size, `screen -s` rolls one and `screen -c` uses 65536 bytes, the largest allowed, so the spec's
-example can write to `0x500` even when `max-mem-per-proc` is smaller).
+size, `screen -s` rolls one and `screen -c` uses `max-overall-mem`, so it always fits).
 
 ---
 
@@ -90,32 +89,21 @@ restart is always safe.
 
 ## Page Replacement (FIFO)
 
-When no frame is free, the victim is chosen in FIFO order (the page loaded longest ago first):
+When no frame is free, the victim is the frame whose page was loaded longest ago, skipping pages
+the faulting instruction itself needs. The victim's bytes are copied to the backing store, its
+page table entry is cleared, and one **page out** is counted.
 
-1. pages of processes that are off the CPU, and the faulting process's own pages that the
-   current instruction does not need;
-2. otherwise, a spare frame of a running process that holds more than one.
+With a single frame, an instruction that needs two pages can never have both resident; in that
+case the bytes are accessed one page at a time, swapping pages as needed, so it still completes.
 
-A running process's **last frame is never taken**. The victim's bytes are copied to the backing
-store, its page table entry is cleared, and one **page out** is counted.
+## Processes Bigger Than Main Memory
 
-When the process cannot get another frame for an instruction that needs two pages (for example,
-a single frame in total), the bytes are accessed one page at a time, swapping pages as needed,
-so it still completes.
-
-## Memory and Dispatching
-
-A process may only hold a CPU core while it owns at least one frame. When the scheduler
-dispatches a process, `MemoryManager::reserveFrame()` checks for a frame: one it already holds,
-a free one, one of a process off the CPU, or a spare of a running process. If there is one, the
-process's page 0 (its symbol table) is loaded into it and the process runs. If not, the process
-waits at the front of the ready queue and the remaining cores stay idle for that tick. When a
-process leaves its core (SLEEP, RR preemption), its pages stay loaded but become evictable, so
-the next process can take its frame.
-
-With frames ≥ cores this never holds anything back. With fewer frames than cores, only as many
-processes run as there are frames; with one frame, exactly one process runs and CPU utilization
-is 1 / num-cpu.
+Memory is allocated when a process is given a CPU. A process with more pages than physical
+memory has frames (`size > max-overall-mem`) could never be allocated, so the scheduler never
+dispatches it: each free core takes the first waiting process that fits, skipping the ones that
+don't. Those wait forever. Smaller processes behind them still run, so the CPU only goes idle
+when every waiting process is too big; then CPU utilization is 0%, no pages move, and `vmstat`
+shows `processes bigger than main memory (can never run)`.
 
 ---
 

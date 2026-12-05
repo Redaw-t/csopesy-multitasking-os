@@ -194,19 +194,25 @@ void Scheduler::wakeSleepersLocked() {
     }
 }
 
+bool Scheduler::canRunLocked(const std::shared_ptr<Process>& process) const {
+    return memory_->fitsInMemory(process->memorySize());
+}
+
 void Scheduler::dispatchLocked() {
     for (std::size_t i = 0; i < cores_.size() && !ready_.empty(); ++i) {
         Core& core = cores_[i];
         if (core.process) {
             continue;
         }
-        // A process can only hold a core if it owns a frame. When none can be had, it waits at
-        // the front of the queue and the remaining cores stay idle until memory frees up.
-        if (!memory_->reserveFrame(ready_.front()->id())) {
+        // The first waiting process that fits in memory. Processes bigger than physical memory
+        // are skipped and wait forever; if every waiting process is too big, the cores stay idle.
+        const auto next = std::find_if(ready_.begin(), ready_.end(),
+                                       [this](const std::shared_ptr<Process>& p) { return canRunLocked(p); });
+        if (next == ready_.end()) {
             break;
         }
-        core.process = ready_.front();
-        ready_.pop_front();
+        core.process = *next;
+        ready_.erase(next);
         core.quantumUsed = 0;
         core.delayLeft = core.process->pendingDelay();
         core.process->setPendingDelay(0);
@@ -234,7 +240,6 @@ void Scheduler::handleOutcomesLocked() {
                     // SLEEP(X): the process stays off the CPU for the next X ticks.
                     core.process->setState(ProcessState::Sleeping);
                     core.process->unloadProgram();
-                    memory_->leaveCore(core.process->id());
                     sleeping_.push_back(SleepingEntry{now + 1 + core.outcome.sleepTicks, core.process});
                     core.process.reset();
                     continue;
@@ -249,13 +254,14 @@ void Scheduler::handleOutcomesLocked() {
         }
 
         if (config_.scheduler == SchedulerType::RR && core.quantumUsed >= config_.quantumCycles) {
-            if (ready_.empty()) {
+            const bool someoneCanTakeOver = std::any_of(
+                ready_.begin(), ready_.end(), [this](const std::shared_ptr<Process>& p) { return canRunLocked(p); });
+            if (!someoneCanTakeOver) {
                 core.quantumUsed = 0;  // nobody waiting: keep running with a fresh quantum
             } else {
                 core.process->setPendingDelay(core.delayLeft);
                 core.process->setState(ProcessState::Ready);
                 core.process->unloadProgram();
-                memory_->leaveCore(core.process->id());
                 ready_.push_back(core.process);
                 core.process.reset();
             }
@@ -385,6 +391,8 @@ SchedulerSnapshot Scheduler::snapshot() const {
     snap.finished = finished_;
     snap.readyCount = ready_.size();
     snap.sleepingCount = sleeping_.size();
+    snap.tooBigCount = static_cast<std::size_t>(std::count_if(
+        ready_.begin(), ready_.end(), [this](const std::shared_ptr<Process>& p) { return !canRunLocked(p); }));
     snap.generating = generating_;
     snap.activeCoreTicks = activeCoreTicks_;
     snap.idleCoreTicks = idleCoreTicks_;

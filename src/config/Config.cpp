@@ -166,10 +166,7 @@ ConfigLoadResult ConfigLoader::loadFromString(const std::string& text) {
             continue;
         }
 
-        // quantum-cycles 0 is accepted since quiz configs pair it with fcfs, where it is unused;
-        // under rr it behaves like 1 (the quantum is checked after each tick).
-        const uint64_t minAllowed =
-            (key == "delay-per-exec" || key == "tick-ms" || key == "quantum-cycles") ? 0 : 1;
+        const uint64_t minAllowed = (key == "delay-per-exec" || key == "tick-ms") ? 0 : 1;
         uint64_t maxAllowed = kMaxValue;
         if (key == "num-cpu") {
             maxAllowed = kMaxCpu;

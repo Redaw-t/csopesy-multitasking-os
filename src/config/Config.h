@@ -10,7 +10,7 @@ enum class SchedulerType { FCFS, RR };
 struct Config {
     uint32_t numCpu = 4;                         // [1, 128]
     SchedulerType scheduler = SchedulerType::RR;  // "fcfs" or "rr"
-    uint64_t quantumCycles = 5;                  // [0, 2^32]; 0 acts as 1 under rr
+    uint64_t quantumCycles = 5;                  // [1, 2^32]
     uint64_t batchProcessFreq = 1;               // [1, 2^32]
     uint64_t minIns = 1000;                      // [1, 2^32]
     uint64_t maxIns = 2000;                      // [1, 2^32]

@@ -55,36 +55,10 @@ void MemoryManager::removeProcess(uint32_t pid) {
     spaces_.erase(it);
 }
 
-bool MemoryManager::reserveFrame(uint32_t pid) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = spaces_.find(pid);
-    if (it == spaces_.end()) {
-        return true;
-    }
-    Space& space = it->second;
-    if (space.framesHeld == 0) {
-        if (!findFrameLocked(pid, {})) {
-            return false;  // every frame is the last one of a running process
-        }
-        space.running = true;
-        pageInLocked(pid, space, 0, {0});  // page 0 holds the symbol table, needed by most instructions
-    }
-    space.running = true;
-    return true;
-}
-
-void MemoryManager::leaveCore(uint32_t pid) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto it = spaces_.find(pid);
-    if (it != spaces_.end()) {
-        it->second.running = false;
-    }
-}
-
-MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value, OnMissing onMissing) {
+MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint16_t& value) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, {address}, space, onMissing);
+    const Access access = prepareLocked(pid, {address}, space);
     if (access != Access::Ok) {
         return access;
     }
@@ -94,10 +68,10 @@ MemoryManager::Access MemoryManager::read16(uint32_t pid, uint64_t address, uint
     return Access::Ok;
 }
 
-MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value, OnMissing onMissing) {
+MemoryManager::Access MemoryManager::write16(uint32_t pid, uint64_t address, uint16_t value) {
     std::lock_guard<std::mutex> lock(mutex_);
     Space* space = nullptr;
-    const Access access = prepareLocked(pid, {address}, space, onMissing);
+    const Access access = prepareLocked(pid, {address}, space);
     if (access != Access::Ok) {
         return access;
     }
@@ -134,7 +108,7 @@ uint16_t MemoryManager::peek16(uint32_t pid, uint64_t address) const {
 }
 
 MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses,
-                                                   Space*& space, OnMissing onMissing) {
+                                                   Space*& space) {
     const auto it = spaces_.find(pid);
     if (it == spaces_.end()) {
         return Access::Violation;
@@ -152,9 +126,6 @@ MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vect
             }
         }
     }
-    if (onMissing == OnMissing::LoadInPlace) {
-        return Access::Ok;  // byteLocked() pages in whatever is missing
-    }
     std::vector<uint64_t> missing;
     for (const uint64_t page : needed) {
         if (space->frameOf[page] == kNoFrame) {
@@ -164,10 +135,9 @@ MemoryManager::Access MemoryManager::prepareLocked(uint32_t pid, const std::vect
     if (missing.empty()) {
         return Access::Ok;
     }
-    // When the process cannot get another frame without evicting one of the pages it needs, they
-    // can never all be resident together; once some of them are in, byteLocked() swaps the others
-    // in as the bytes are touched.
-    if (missing.size() < needed.size() && !findFrameLocked(pid, needed)) {
+    // With fewer frames than pages needed, they can never all be resident together; once some
+    // of them are in, byteLocked() swaps the others in as the bytes are touched.
+    if (frames_.size() < needed.size() && missing.size() < needed.size()) {
         return Access::Ok;
     }
     for (const uint64_t page : missing) {
@@ -190,55 +160,26 @@ void MemoryManager::pageInLocked(uint32_t pid, Space& space, uint64_t page, cons
     frames_[frame] = Frame{true, pid, page};
     loadOrder_.push_back(frame);
     space.frameOf[page] = static_cast<int64_t>(frame);
-    ++space.framesHeld;
     ++pagedIn_;
 }
 
-std::optional<std::size_t> MemoryManager::findFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) const {
+std::size_t MemoryManager::takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) {
     for (std::size_t i = 0; i < frames_.size(); ++i) {
         if (!frames_[i].used) {
             return i;
         }
     }
-    // FIFO within each group: the page loaded longest ago goes first.
-    auto oldest = [&](auto eligible) -> std::optional<std::size_t> {
-        for (const std::size_t frame : loadOrder_) {
-            if (eligible(frames_[frame], spaces_.at(frames_[frame].pid))) {
-                return frame;
-            }
-        }
-        return std::nullopt;
-    };
-    auto inKeep = [&](uint64_t page) { return std::find(keep.begin(), keep.end(), page) != keep.end(); };
-    // First: pages of processes off the CPU, and the faulting process's own pages it does not
-    // need for this access. Then: spare frames of running processes that hold more than one.
-    if (auto f = oldest([&](const Frame& fr, const Space& owner) {
-            return fr.pid == pid ? !inKeep(fr.page) : !owner.running;
-        })) {
-        return f;
-    }
-    return oldest([&](const Frame& fr, const Space& owner) { return fr.pid != pid && owner.framesHeld > 1; });
-}
-
-std::size_t MemoryManager::takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) {
-    std::optional<std::size_t> victim = findFrameLocked(pid, keep);
-    if (!victim) {
-        // Only pages this access needs are left to take; evict the process's own oldest one.
-        // (prepareLocked() makes sure the access then completes instead of faulting again.)
-        for (const std::size_t frame : loadOrder_) {
-            if (frames_[frame].pid == pid) {
-                victim = frame;
-                break;
-            }
+    // FIFO: evict the page loaded longest ago, skipping pages the faulting access itself needs.
+    std::size_t victim = loadOrder_.front();
+    for (const std::size_t frame : loadOrder_) {
+        const Frame& f = frames_[frame];
+        if (f.pid != pid || std::find(keep.begin(), keep.end(), f.page) == keep.end()) {
+            victim = frame;
+            break;
         }
     }
-    if (!victim) {
-        victim = loadOrder_.front();  // the process holds no frame at all and was never reserved one
-    }
-    if (frames_[*victim].used) {
-        evictLocked(*victim);
-    }
-    return *victim;
+    evictLocked(victim);
+    return victim;
 }
 
 void MemoryManager::evictLocked(std::size_t frame) {
@@ -246,9 +187,7 @@ void MemoryManager::evictLocked(std::size_t frame) {
     const uint8_t* bytes = physical_.data() + frame * frameBytes_;
     store_[PageKey{f.pid, f.page}].assign(bytes, bytes + frameBytes_);
     storeDirty_ = true;
-    Space& owner = spaces_.at(f.pid);
-    owner.frameOf[f.page] = kNoFrame;
-    --owner.framesHeld;
+    spaces_.at(f.pid).frameOf[f.page] = kNoFrame;
     loadOrder_.erase(std::find(loadOrder_.begin(), loadOrder_.end(), frame));
     f = Frame{};
     ++pagedOut_;
@@ -257,7 +196,7 @@ void MemoryManager::evictLocked(std::size_t frame) {
 uint8_t& MemoryManager::byteLocked(uint32_t pid, Space& space, uint64_t address) {
     const uint64_t page = address / frameBytes_;
     if (space.frameOf[page] == kNoFrame) {
-        pageInLocked(pid, space, page, {page});  // LoadInPlace, or the single-frame case in prepareLocked()
+        pageInLocked(pid, space, page, {page});  // only in the single-frame case, see prepareLocked()
     }
     const auto frame = static_cast<uint64_t>(space.frameOf[page]);
     return physical_[frame * frameBytes_ + address % frameBytes_];
@@ -322,7 +261,11 @@ std::vector<ProcessMemory> MemoryManager::processes() const {
         pm.pid = pid;
         pm.name = space.name;
         pm.sizeBytes = space.sizeBytes;
-        pm.residentBytes = space.framesHeld * frameBytes_;
+        for (const int64_t frame : space.frameOf) {
+            if (frame != kNoFrame) {
+                pm.residentBytes += frameBytes_;
+            }
+        }
         list.push_back(std::move(pm));
     }
     std::sort(list.begin(), list.end(), [](const ProcessMemory& a, const ProcessMemory& b) { return a.pid < b.pid; });

@@ -11,9 +11,6 @@ namespace {
 
 constexpr int32_t kUint16Max = UINT16_MAX;
 
-// Accesses made while running an instruction, after its page fault was taken in prepareLocked().
-constexpr MemoryManager::OnMissing kInPlace = MemoryManager::OnMissing::LoadInPlace;
-
 uint16_t clampToUint16(int64_t value) {
     if (value < 0) {
         return 0;
@@ -150,9 +147,8 @@ Process::Access Process::execute(const Instruction& ins, int coreId, StepOutcome
     if (prepared != Access::Ok) {
         return prepared;
     }
-    // The page fault for this instruction was taken above. A page still missing now (evicted by
-    // another core, or there are fewer frames than pages the instruction needs) is loaded in
-    // place, so the instruction always completes and cannot keep faulting.
+    // Every access below can still fault if another core evicted a page in the meantime;
+    // nothing is changed until all reads have succeeded, so the instruction can simply restart.
     switch (ins.op) {
         case OpCode::Print: {
             // An empty text stands for the default message, which is only built when displayed.
@@ -194,7 +190,7 @@ Process::Access Process::execute(const Instruction& ins, int coreId, StepOutcome
                 return Access::Violation;
             }
             uint16_t value = 0;
-            if (const Access r = memory_->read16(id_, ins.address, value, kInPlace); r != Access::Ok) {
+            if (const Access r = memory_->read16(id_, ins.address, value); r != Access::Ok) {
                 return r;
             }
             return storeVariableLocked(ins.target, value);
@@ -207,7 +203,7 @@ Process::Access Process::execute(const Instruction& ins, int coreId, StepOutcome
             if (const Access r = readOperandLocked(ins.lhs, value); r != Access::Ok) {
                 return r;
             }
-            return memory_->write16(id_, ins.address, value, kInPlace);
+            return memory_->write16(id_, ins.address, value);
         }
     }
     return Access::Ok;
@@ -276,7 +272,7 @@ Process::Access Process::loadVariableLocked(const std::string& name, uint16_t& v
         value = 0;  // symbol table full: the variable could not be declared
         return Access::Ok;
     }
-    return memory_->read16(id_, *address, value, kInPlace);
+    return memory_->read16(id_, *address, value);
 }
 
 Process::Access Process::storeVariableLocked(const std::string& name, uint16_t value) {
@@ -288,7 +284,7 @@ Process::Access Process::storeVariableLocked(const std::string& name, uint16_t v
     if (!address) {
         return Access::Ok;  // symbol table full: the declaration is ignored
     }
-    return memory_->write16(id_, *address, value, kInPlace);
+    return memory_->write16(id_, *address, value);
 }
 
 std::optional<uint64_t> Process::variableAddressLocked(const std::string& name) {

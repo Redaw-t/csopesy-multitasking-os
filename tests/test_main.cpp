@@ -73,7 +73,7 @@ void testConfigParsing() {
     check(!ConfigLoader::loadFromString("num-cpu 129").ok, "num-cpu 129 rejected");
     check(ConfigLoader::loadFromString("num-cpu 128").ok, "num-cpu 128 accepted");
     check(!ConfigLoader::loadFromString("scheduler sjf").ok, "unknown scheduler rejected");
-    check(ConfigLoader::loadFromString("quantum-cycles 0").ok, "quantum 0 accepted");
+    check(!ConfigLoader::loadFromString("quantum-cycles 0").ok, "quantum 0 rejected");
     check(!ConfigLoader::loadFromString("min-ins 4294967297").ok, "value above 2^32 rejected");
     check(!ConfigLoader::loadFromString("min-ins -5").ok, "negative rejected");
     check(!ConfigLoader::loadFromString("min-ins abc").ok, "non-number rejected");
@@ -305,16 +305,6 @@ void testRoundRobin() {
     auto only = addTo(solo, "solo", declares(5));
     ticks(solo, 5);
     check(only->isFinished(), "a lone process is not stalled by quantum expiry");
-
-    Config zero = testConfig(SchedulerType::RR, 1);
-    zero.quantumCycles = 0;
-    Scheduler z(zero);
-    auto za = addTo(z, "A", declares(3));
-    auto zb = addTo(z, "B", declares(3));
-    ticks(z, 2);
-    check(za->executedInstructions() == 1 && zb->executedInstructions() == 1, "quantum 0 rotates like quantum 1");
-    ticks(z, 4);
-    check(za->isFinished() && zb->isFinished(), "quantum 0: both finish");
 }
 
 void testMultiCore() {
@@ -430,17 +420,17 @@ void testGeneratedMemory() {
     check(noMemoryOps, "no READ / WRITE without a memory size");
 
     Config cfg = testConfig(SchedulerType::RR, 2);
-    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes for processes of 128-512 bytes
+    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes for processes of 128-256 bytes
     cfg.memPerFrame = 64;
     cfg.minMemPerProc = 128;
-    cfg.maxMemPerProc = 512;
+    cfg.maxMemPerProc = 256;
     cfg.minIns = 50;
     cfg.maxIns = 50;
     Scheduler s(cfg);
-    auto fixed = s.createProcess("fixed", 1024);
+    auto fixed = s.createProcess("fixed", 256);
     auto rolled = s.createProcess("rolled");
-    check(fixed->memorySize() == 1024, "screen -s style process gets the requested memory");
-    check(rolled->memorySize() >= 128 && rolled->memorySize() <= 512, "generated process memory rolled");
+    check(fixed->memorySize() == 256, "screen -s style process gets the requested memory");
+    check(rolled->memorySize() >= 128 && rolled->memorySize() <= 256, "generated process memory rolled");
     s.startGenerating();
     ticks(s, 40);
     s.stopGenerating();
@@ -456,78 +446,31 @@ void testGeneratedMemory() {
     check(stats.usedFrames == 0 && s.memory().processes().empty(), "all memory released at the end");
 }
 
-void testFrameReservation() {
-    std::cout << "memory: frame reservation\n";
-    MemoryManager mem(128, 64);  // 2 frames
-    mem.addProcess(1, "a", 64);
-    mem.addProcess(2, "b", 64);
-    mem.addProcess(3, "c", 64);
-    check(mem.reserveFrame(1) && mem.reserveFrame(2), "first two running processes get a frame each");
-    check(mem.isResident(1, 0) && mem.isResident(2, 0), "reservation loads page 0");
-    check(!mem.reserveFrame(3), "no frame without taking a running process's last one");
-    mem.leaveCore(1);
-    check(mem.reserveFrame(3) && !mem.isResident(1, 0), "a process off the CPU gives up its frame");
-    check(mem.reserveFrame(99), "a pid without memory is always allowed");
-
-    MemoryManager spare(128, 64);
-    spare.addProcess(1, "big", 128);
-    spare.addProcess(2, "small", 64);
-    spare.reserveFrame(1);
-    spare.write16(1, 0x40, 1);  // big now holds both frames
-    check(spare.reserveFrame(2) && spare.isResident(2, 0), "a running process's spare frame can be taken");
-    check(spare.processes()[0].residentBytes == 64, "it keeps its last frame");
-
-    MemoryManager both(128, 64);
-    both.addProcess(1, "a", 128);
-    both.addProcess(2, "b", 64);
-    both.reserveFrame(1);
-    both.reserveFrame(2);
-    check(both.write16(1, 0x40, 7) == MemoryManager::Access::PageFault, "running process faults on a new page");
-    check(both.isResident(1, 1) && !both.isResident(1, 0) && both.isResident(2, 0),
-          "it swaps out its own page, never another running process's last frame");
-}
-
-void testMemoryAwareDispatch() {
-    std::cout << "scheduler: memory-aware dispatch\n";
-    Config one = testConfig(SchedulerType::RR, 4);  // quantum 2
-    one.maxOverallMem = 256;
-    one.memPerFrame = 256;  // a single frame, every process exactly one page
-    Scheduler s(one);
-    std::vector<std::shared_ptr<Process>> procs;
-    for (int i = 0; i < 4; ++i) {
-        procs.push_back(s.createProcess("q" + std::to_string(i), 256, declares(6)));
-    }
+void testTooBigForMemory() {
+    std::cout << "scheduler: processes bigger than main memory\n";
+    Config cfg = testConfig(SchedulerType::RR, 2);
+    cfg.maxOverallMem = 256;  // 4 frames of 64 bytes
+    cfg.memPerFrame = 64;
+    Scheduler s(cfg);
+    check(s.memory().fitsInMemory(256) && !s.memory().fitsInMemory(512), "fits only if pages <= frames");
+    auto big = s.createProcess("big", 512, declares(3));    // 8 pages, can never run
+    auto small = s.createProcess("small", 256, declares(3));  // queued behind it
     ticks(s, 1);
-    SchedulerSnapshot snap = s.snapshot();
-    check(snap.busyCores == 1 && snap.readyCount == 3, "one frame: only one process runs, other cores idle");
-    check(report::cpuUtilizationPercent(snap) == 25, "utilization below 100%");
-    ticks(s, 2);
-    check(s.snapshot().running.size() == 1 && s.snapshot().running[0].process != procs[0],
-          "RR hands the frame to the next process");
-    ticks(s, 200);
-    bool allDone = true;
-    for (const auto& p : procs) {
-        allDone = allDone && p->isFinished() && p->executedInstructions() == 6;
-    }
-    check(allDone && s.snapshot().busyCores == 0, "every process finishes, no deadlock");
-
-    Config two = testConfig(SchedulerType::FCFS, 2);
-    two.maxOverallMem = 512;
-    two.memPerFrame = 256;  // 2 frames, processes of 2 pages each
-    Scheduler t(two);
-    std::vector<Instruction> prog;
-    for (int i = 0; i < 20; ++i) {
-        prog.push_back(Instruction::write(0x100, Operand::value(static_cast<uint16_t>(i))));
-        prog.push_back(Instruction::declare("x", static_cast<uint16_t>(i)));
-    }
-    auto p1 = t.createProcess("p1", 512, prog);
-    auto p2 = t.createProcess("p2", 512, prog);
-    ticks(t, 1);
-    check(t.snapshot().busyCores == 2, "two frames: both processes run");
-    ticks(t, 400);
-    const MemoryStats stats = t.memory().stats();
-    check(p1->isFinished() && p2->isFinished() && !p1->violation() && !p2->violation(), "both finish");
-    check(stats.pagedOut >= 20, "each swaps its own pages through its one frame");
+    check(s.snapshot().running.size() == 1 && s.snapshot().running[0].process == small,
+          "a too-big process is skipped; the one behind it runs");
+    ticks(s, 20);
+    const SchedulerSnapshot snap = s.snapshot();
+    check(small->isFinished() && big->executedInstructions() == 0 && !big->isFinished(),
+          "the too-big process never runs");
+    check(snap.busyCores == 0 && snap.readyCount == 1 && snap.tooBigCount == 1 &&
+              report::cpuUtilizationPercent(snap) == 0,
+          "only too-big processes left: 0% CPU");
+    const std::string vm = report::buildVmstat(snap, s.memory().stats());
+    check(vm.find("1   processes bigger than main memory (can never run)") != std::string::npos,
+          "vmstat marks processes that can never run");
+    check(s.memory().stats().pagedIn == 1 && s.memory().processes().size() == 1 &&
+              s.memory().processes()[0].residentBytes == 0,
+          "the too-big process never touches memory");
 }
 
 void testThreadedRun() {
@@ -832,22 +775,6 @@ void testProcessMemory() {
         noMemoryOps = noMemoryOps && ins.op != OpCode::Read && ins.op != OpCode::Write;
     }
     check(noMemoryOps, "a 1-byte process gets no generated READ / WRITE");
-
-    // A single frame: WRITE / READ need the symbol table page and the 0x500 page at once.
-    auto oneFrame = std::make_shared<MemoryManager>(256, 256);
-    auto program = InstructionParser::parse(
-        "DECLARE varA 10; DECLARE varB 5; ADD varA varA varB; WRITE 0x500 varA; READ varC 0x500; "
-        "PRINT(\"Variable A: \" + varA); PRINT(\"Result: \" + varC)");
-    Process tight(3, "faulty_process", std::move(*program));
-    tight.attachMemory(oneFrame, 65536);
-    runCountingFaults(tight);
-    const auto tightLogs = tight.logs();
-    check(tight.isFinished() && !tight.violation() && tightLogs.size() == 2,
-          "single frame: instructions needing two pages still complete");
-    check(tightLogs.size() == 2 && tightLogs[0].message == "Variable A: 15" && tightLogs[1].message == "Result: 15",
-          "single frame: correct values");
-    check(oneFrame->stats().pagedIn == 3 && oneFrame->stats().pagedOut == 2,
-          "single frame: symbol table and 0x500 pages swapped in and out");
 }
 
 void testAccessViolation() {
@@ -1042,8 +969,7 @@ int main() {
     testSleepScheduling();
     testBatchGeneration();
     testGeneratedMemory();
-    testFrameReservation();
-    testMemoryAwareDispatch();
+    testTooBigForMemory();
     testThreadedRun();
     testUnloadReload();
     testUtilizationReport();

@@ -156,7 +156,7 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 |---------|-------------|
 | `initialize` | Load `config.txt` and start the CPU scheduler |
 | `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 1 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
-| `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets 65536 bytes, the largest allowed |
+| `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets `max-overall-mem` bytes (all of main memory) |
 | `screen -r <name>` | Re-open the screen of a process that has not finished. A process shut down by a memory access violation prints when and at which address it happened |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
 | `scheduler-start` | Start generating processes (`p01`, `p02`, …). `scheduler-test` is an alias |
@@ -199,7 +199,7 @@ max-mem-per-proc 4096
 |-----------|-------|-------------|
 | `num-cpu` | 1 – 128 | Number of CPU cores |
 | `scheduler` | `"fcfs"` or `"rr"` | Scheduling algorithm |
-| `quantum-cycles` | 0 – 2³² | Round Robin time slice, in CPU ticks (0 acts as 1; unused by FCFS) |
+| `quantum-cycles` | 1 – 2³² | Round Robin time slice, in CPU ticks |
 | `batch-process-freq` | 1 – 2³² | A new process is generated every N ticks during `scheduler-start` |
 | `min-ins` | 1 – 2³² | Minimum instructions per process |
 | `max-ins` | 1 – 2³² | Maximum instructions per process |
@@ -262,9 +262,10 @@ with a memory access violation.
   instruction is restarted on the next tick. All pages an instruction needs are brought in
   by one fault.
 - When no frame is free, the page loaded longest ago is evicted (**FIFO**) to the backing store.
-- A process on a CPU core always owns at least one frame, and other processes can't take a
-  running process's last frame. A waiting process is only given a core if it can get a frame,
-  so with very little memory some cores stay idle (e.g. one frame means one running process).
+- A process with more pages than main memory has frames (bigger than `max-overall-mem`) is never
+  given a core: its memory could never be allocated. It waits forever while smaller processes
+  still run; if every process is too big, the CPU stays at 0%. `vmstat` counts them as
+  `processes bigger than main memory (can never run)`.
 - The backing store is **`csopesy-backing-store.txt`** next to `config.txt`: a hex dump of every
   page currently paged out, refreshed every 10 ticks. A process's pages and frames are
   released when it finishes or is shut down.

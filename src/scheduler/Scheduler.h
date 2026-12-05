@@ -31,6 +31,7 @@ struct SchedulerSnapshot {
     std::vector<std::shared_ptr<Process>> finished;   // in order of completion
     std::size_t readyCount = 0;
     std::size_t sleepingCount = 0;
+    std::size_t tooBigCount = 0;  // of readyCount: bigger than physical memory, can never run
     bool generating = false;
     uint64_t activeCoreTicks = 0;  // summed over all cores: ticks a core held a process
     uint64_t idleCoreTicks = 0;    // summed over all cores: ticks a core had nothing to run
@@ -50,9 +51,8 @@ struct SchedulerSnapshot {
 //
 // Every process it creates gets an address space in the shared MemoryManager. A process that
 // page-faults keeps its core and retries the instruction on the next tick, so memory is only
-// allocated and paged while a process holds a core. A process is only dispatched if it can own a
-// frame (MemoryManager::reserveFrame), so with little memory some cores stay idle instead of
-// every core fighting over the same frames.
+// allocated and paged while a process holds a core. A process with more pages than physical
+// memory has frames is never dispatched; when every waiting process is like that, the CPU idles.
 class Scheduler {
 public:
     // Physical memory is max-overall-mem bytes in frames of mem-per-frame bytes. The backing
@@ -121,6 +121,7 @@ private:
     void runCore(Core& core, int coreId);
 
     void wakeSleepersLocked();
+    bool canRunLocked(const std::shared_ptr<Process>& process) const;  // fits in physical memory
     void dispatchLocked();
     void handleOutcomesLocked();
     void generateBatchLocked();

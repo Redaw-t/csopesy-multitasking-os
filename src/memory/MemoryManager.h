@@ -4,7 +4,6 @@
 #include <deque>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -39,12 +38,6 @@ struct ProcessMemory {
 // frame, evicting the oldest loaded page (FIFO) to the backing store when none is free. The
 // faulting access is not performed; the caller retries it, as the instruction is restarted.
 //
-// A process on a CPU core always owns at least one frame: reserveFrame() gives it one when it is
-// dispatched (or reports that none can be had, so it must wait), and no other process may evict
-// the last frame of a process that is on a core. Victims are taken oldest first from pages of
-// processes off the CPU and the faulting process's own pages, then from running processes that
-// hold more than one frame.
-//
 // The backing store is kept in memory and mirrored to a text file by flushBackingStore().
 // All public methods are thread-safe.
 class MemoryManager {
@@ -66,24 +59,9 @@ public:
     // Frees the process's frames and drops its pages from the backing store.
     void removeProcess(uint32_t pid);
 
-    // Called when the process is about to be given a CPU core. Makes sure it owns a frame (loading
-    // its page 0 into a free or evictable one if it holds none) and marks it as running. False if
-    // no frame can be had without taking another running process's last one; it must then wait.
-    // A pid with no address space is always allowed.
-    bool reserveFrame(uint32_t pid);
-    // Called when the process leaves its core. Its pages stay loaded but may now be evicted.
-    void leaveCore(uint32_t pid);
-
-    // What a read / write does when a page it touches is not resident.
-    enum class OnMissing {
-        Fault,        // page it in and return PageFault without accessing anything
-        LoadInPlace,  // page it in and complete the access; for an instruction whose page fault
-                      // was already taken by ensureResident()
-    };
-
     // Reads / writes a little-endian uint16 at a byte address of the process.
-    Access read16(uint32_t pid, uint64_t address, uint16_t& value, OnMissing onMissing = OnMissing::Fault);
-    Access write16(uint32_t pid, uint64_t address, uint16_t value, OnMissing onMissing = OnMissing::Fault);
+    Access read16(uint32_t pid, uint64_t address, uint16_t& value);
+    Access write16(uint32_t pid, uint64_t address, uint16_t value);
 
     // Pages in everything the uint16 values at these addresses touch, all in one page fault.
     // Ok if they were already resident; Violation if any address is outside the process.
@@ -104,6 +82,12 @@ public:
     uint64_t frameBytes() const { return frameBytes_; }
     uint64_t totalFrames() const { return frames_.size(); }
 
+    // True if a process of sizeBytes has no more pages than there are frames. Memory is only
+    // allocated once a process is given a CPU, and a bigger process could never get it.
+    bool fitsInMemory(uint64_t sizeBytes) const {
+        return (sizeBytes + frameBytes_ - 1) / frameBytes_ <= frames_.size();
+    }
+
 private:
     static constexpr int64_t kNoFrame = -1;
 
@@ -111,8 +95,6 @@ private:
         std::string name;
         uint64_t sizeBytes = 0;
         std::vector<int64_t> frameOf;  // per page: frame index or kNoFrame
-        uint64_t framesHeld = 0;       // pages currently in frames
-        bool running = false;          // on a CPU core: its last frame cannot be taken
     };
 
     struct Frame {
@@ -123,16 +105,11 @@ private:
 
     using PageKey = std::pair<uint32_t, uint64_t>;  // (pid, page)
 
-    // Checks the bytes [address, address + 2) of every address. With OnMissing::Fault it pages in
-    // whatever is missing and returns Ok only when every byte was already resident; with
-    // LoadInPlace it only checks the range and byteLocked() pages in as the bytes are touched.
-    Access prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses, Space*& space,
-                         OnMissing onMissing = OnMissing::Fault);
+    // Checks the bytes [address, address + 2) of every address and pages in whatever is missing.
+    // Returns Ok only when every byte is resident.
+    Access prepareLocked(uint32_t pid, const std::vector<uint64_t>& addresses, Space*& space);
     void pageInLocked(uint32_t pid, Space& space, uint64_t page, const std::vector<uint64_t>& keep);
     std::size_t takeFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep);
-    // A free frame, or the frame to evict for pid without touching the pages in keep or the last
-    // frame of a running process. nullopt if there is none.
-    std::optional<std::size_t> findFrameLocked(uint32_t pid, const std::vector<uint64_t>& keep) const;
     void evictLocked(std::size_t frame);
     uint8_t& byteLocked(uint32_t pid, Space& space, uint64_t address);
 
