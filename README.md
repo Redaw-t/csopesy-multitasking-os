@@ -155,7 +155,7 @@ All commands except `initialize`, `help` and `exit` require `initialize` to be r
 | Command | Description |
 |---------|-------------|
 | `initialize` | Load `config.txt` and start the CPU scheduler |
-| `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 64 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
+| `screen -s <name> <memory>` | Create a process with `<memory>` bytes (power of 2 in 1 – 65536, otherwise `invalid memory allocation`) and open its screen. Without a size, one is rolled from `min-mem-per-proc` – `max-mem-per-proc` |
 | `screen -c <name> <memory> "<instructions>"` | Create a process that runs 1 – 50 `;`-separated instructions (otherwise `invalid command`) and open its screen. Quotes inside are written as `\"`. Without a size, the process gets 65536 bytes, the largest allowed |
 | `screen -r <name>` | Re-open the screen of a process that has not finished. A process shut down by a memory access violation prints when and at which address it happened |
 | `screen -ls` | Show CPU utilization, cores used/available, running and finished processes |
@@ -204,10 +204,10 @@ max-mem-per-proc 4096
 | `min-ins` | 1 – 2³² | Minimum instructions per process |
 | `max-ins` | 1 – 2³² | Maximum instructions per process |
 | `delay-per-exec` | 0 – 2³² | Busy-wait ticks after each instruction (`delays-per-exec` also accepted) |
-| `max-overall-mem` | 2⁶ – 2¹⁶, power of 2 | Physical memory in bytes |
-| `mem-per-frame` | 2⁶ – 2¹⁶, power of 2 | Frame size in bytes (also the page size); frames = `max-overall-mem / mem-per-frame` |
-| `min-mem-per-proc` | 2⁶ – 2¹⁶, power of 2 | Smallest memory a generated process can get |
-| `max-mem-per-proc` | 2⁶ – 2¹⁶, power of 2 | Largest memory a generated process can get |
+| `max-overall-mem` | 2⁰ – 2¹⁶, power of 2 | Physical memory in bytes |
+| `mem-per-frame` | 2⁰ – 2¹⁶, power of 2 | Frame size in bytes (also the page size); frames = `max-overall-mem / mem-per-frame` |
+| `min-mem-per-proc` | 2⁰ – 2¹⁶, power of 2 | Smallest memory a generated process can get |
+| `max-mem-per-proc` | 2⁰ – 2¹⁶, power of 2 | Largest memory a generated process can get |
 | `tick-ms` | 0 – 1000 | *Optional, default 10.* Real milliseconds per CPU tick (0 = as fast as possible) |
 
 `initialize` looks for `config.txt` in this order:

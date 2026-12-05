@@ -294,7 +294,8 @@ Process::Access Process::storeVariableLocked(const std::string& name, uint16_t v
 std::optional<uint64_t> Process::variableAddressLocked(const std::string& name) {
     auto it = std::find(symbols_.begin(), symbols_.end(), name);
     if (it == symbols_.end()) {
-        if (symbols_.size() >= kMaxVariables) {
+        // A process smaller than 64 bytes only has room for size / 2 variables.
+        if (symbols_.size() >= std::min<uint64_t>(kMaxVariables, memorySize_ / 2)) {
             return std::nullopt;
         }
         // A new variable's slot has never been written, so it reads as 0, like an MO1 auto-declare.

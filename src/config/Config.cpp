@@ -149,12 +149,9 @@ ConfigLoadResult ConfigLoader::loadFromString(const std::string& text) {
         }
 
         if (isMemoryKey(key)) {
-            // Frames may be as small as 1 byte (quiz configs use 8); everything else is [64, 65536].
-            const bool isFrame = key == "mem-per-frame";
-            const bool valid = isFrame ? isValidFrameSize(value) : isValidMemorySize(value);
-            if (!valid) {
-                result.errors.push_back(key + " must be a power of 2 in the range [" + (isFrame ? "1" : "64") +
-                                        ", 65536] (got " + std::to_string(value) + ").");
+            if (!isValidMemorySize(value)) {
+                result.errors.push_back(key + " must be a power of 2 in the range [1, 65536] (got " +
+                                        std::to_string(value) + ").");
                 continue;
             }
             if (key == "max-overall-mem") {
@@ -271,10 +268,6 @@ ConfigLoadResult ConfigLoader::loadFromDefaultLocations() {
 }
 
 bool isValidMemorySize(uint64_t bytes) {
-    return bytes >= 64 && bytes <= 65536 && (bytes & (bytes - 1)) == 0;
-}
-
-bool isValidFrameSize(uint64_t bytes) {
     return bytes >= 1 && bytes <= 65536 && (bytes & (bytes - 1)) == 0;
 }
 

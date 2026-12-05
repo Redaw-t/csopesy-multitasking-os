@@ -19,19 +19,16 @@ struct Config {
     // Optional: real time per CPU tick in milliseconds, [0, 1000]. 0 runs ticks as fast as possible.
     uint64_t tickMs = 10;
 
-    // Memory sizes in bytes; each a power of 2 in [64, 65536] (mem-per-frame: [1, 65536]).
+    // Memory sizes in bytes; each a power of 2 in [1, 65536] (2^0 to 2^16).
     uint64_t maxOverallMem = 16384;  // physical memory
     uint64_t memPerFrame = 256;      // frame size, also the page size
     uint64_t minMemPerProc = 1024;   // range a generated process's memory is rolled from
     uint64_t maxMemPerProc = 4096;
 };
 
-// True for powers of 2 in [64, 65536], the range every memory size in config.txt and
-// screen -s / screen -c must fall in.
+// True for powers of 2 in [1, 65536] (2^0 to 2^16), the range every memory size in config.txt
+// and screen -s / screen -c must fall in.
 bool isValidMemorySize(uint64_t bytes);
-
-// True for powers of 2 in [1, 65536]: 2^0 to 2^16, the range accepted for mem-per-frame.
-bool isValidFrameSize(uint64_t bytes);
 
 struct ConfigLoadResult {
     bool ok = false;

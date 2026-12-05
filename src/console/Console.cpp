@@ -28,7 +28,7 @@ constexpr uint64_t kMaxProcessMemory = 65536;  // 2^16, the largest process memo
 constexpr const char* kPrompt = "root:\\> ";
 constexpr const char* kDivider = "------------------------------------------";
 
-// A process memory size: a power of 2 in [64, 65536] bytes, written in decimal.
+// A process memory size: a power of 2 in [1, 65536] bytes, written in decimal.
 std::optional<uint64_t> parseMemorySize(const std::string& text) {
     if (text.empty() || text.size() > 5 ||
         !std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); })) {

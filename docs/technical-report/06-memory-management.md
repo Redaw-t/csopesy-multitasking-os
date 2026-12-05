@@ -14,7 +14,7 @@ page fault, and how the backing store works. Code: `src/memory/MemoryManager.*`,
 | `mem-per-frame` | Frame size in bytes; also the page size |
 | `min-mem-per-proc` / `max-mem-per-proc` | Range a generated process's memory size is rolled from |
 
-All four must be powers of 2 in [64, 65536]. `initialize` also rejects
+All four must be powers of 2 in [1, 65536] (2^0 to 2^16). A process smaller than 64 bytes has room for only size / 2 variables. `initialize` also rejects
 `min-mem-per-proc > max-mem-per-proc` and `mem-per-frame > max-overall-mem`.
 The number of frames is `max-overall-mem / mem-per-frame`. A generated process rolls a power of
 2 between the two limits; `screen -s` / `screen -c` take the size from the command (with no

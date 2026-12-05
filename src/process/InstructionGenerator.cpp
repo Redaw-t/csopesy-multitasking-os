@@ -67,7 +67,7 @@ private:
     }
 
     Instruction simpleInstruction() {
-        if (memorySize_ > 0) {
+        if (memorySize_ >= 2) {  // room for at least one uint16 to READ / WRITE
             return memoryInstruction();
         }
         // Weights: PRINT 30, DECLARE 15, ADD 25, SUBTRACT 20, SLEEP 10.

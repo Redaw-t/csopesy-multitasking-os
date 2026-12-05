@@ -59,7 +59,8 @@ struct ProcessSnapshot {
 // All public methods are thread-safe.
 //
 // A process with memory attached keeps its variables in its own address space: the symbol table
-// is the first 64 bytes, 2 bytes per variable in order of first use, so at most 32 variables.
+// is the first 64 bytes, 2 bytes per variable in order of first use, so at most 32 variables
+// (a process smaller than 64 bytes holds size / 2).
 // Further variables are ignored (they read as 0 and writes to them are dropped). Every memory
 // access goes through the MemoryManager and may page-fault, in which case the instruction is not
 // performed and runs again on the next step. Without memory attached, variables are kept in the

@@ -88,13 +88,14 @@ void testConfigParsing() {
     check(ok.config.maxOverallMem == 1024 && ok.config.memPerFrame == 64, "max-overall-mem / mem-per-frame parsed");
     check(ok.config.minMemPerProc == 128 && ok.config.maxMemPerProc == 512, "min/max-mem-per-proc parsed");
     check(ConfigLoader::loadFromString("max-overall-mem 65536 mem-per-frame 64").ok, "2^6 and 2^16 accepted");
-    check(!ConfigLoader::loadFromString("max-overall-mem 32").ok, "memory below 64 rejected");
-    check(ConfigLoader::loadFromString("mem-per-frame 8").ok && ConfigLoader::loadFromString("mem-per-frame 1").ok,
-          "mem-per-frame accepts powers of 2 down to 2^0");
+    const auto tiny = ConfigLoader::loadFromString("max-overall-mem 32 mem-per-frame 8 min-mem-per-proc 1 "
+                                                   "max-mem-per-proc 8");
+    check(tiny.ok && tiny.config.memPerFrame == 8 && tiny.config.minMemPerProc == 1 &&
+              tiny.config.maxMemPerProc == 8,
+          "memory sizes accept powers of 2 down to 2^0");
     check(!ConfigLoader::loadFromString("mem-per-frame 0").ok && !ConfigLoader::loadFromString("mem-per-frame 12").ok &&
               !ConfigLoader::loadFromString("mem-per-frame 131072").ok,
-          "mem-per-frame 0, non-powers of 2 and above 2^16 rejected");
-    check(!ConfigLoader::loadFromString("min-mem-per-proc 8").ok, "process memory below 64 still rejected");
+          "0, non-powers of 2 and above 2^16 rejected");
     check(!ConfigLoader::loadFromString("max-overall-mem 131072").ok, "memory above 65536 rejected");
     check(!ConfigLoader::loadFromString("min-mem-per-proc 100").ok, "memory not a power of 2 rejected");
     check(!ConfigLoader::loadFromString("min-mem-per-proc 4096 max-mem-per-proc 1024").ok,
@@ -815,6 +816,23 @@ void testProcessMemory() {
     check(fullLogs.size() == 2 && fullLogs[0].message == "last: 0", "33rd variable declaration ignored");
     check(fullLogs.size() == 2 && fullLogs[1].message == "first: 1", "first 32 variables kept");
 
+    Process small(4, "small", {Instruction::declare("a", 1), Instruction::declare("b", 2), Instruction::declare("c", 3),
+                               Instruction::declare("d", 4), Instruction::declare("e", 5), Instruction::print("e=", "e"),
+                               Instruction::print("d=", "d")});
+    small.attachMemory(mem, 8);
+    runCountingFaults(small);
+    const auto smallLogs = small.logs();
+    check(small.isFinished() && !small.violation(), "an 8-byte process runs without a violation");
+    check(smallLogs.size() == 2 && smallLogs[0].message == "e=0" && smallLogs[1].message == "d=4",
+          "an 8-byte process holds 4 variables; the 5th is ignored");
+
+    const auto tinyProgram = InstructionGenerator::build(ProgramSpec{500, 3, 1});
+    bool noMemoryOps = true;
+    for (const auto& ins : tinyProgram) {
+        noMemoryOps = noMemoryOps && ins.op != OpCode::Read && ins.op != OpCode::Write;
+    }
+    check(noMemoryOps, "a 1-byte process gets no generated READ / WRITE");
+
     // A single frame: WRITE / READ need the symbol table page and the 0x500 page at once.
     auto oneFrame = std::make_shared<MemoryManager>(256, 256);
     auto program = InstructionParser::parse(
@@ -863,8 +881,9 @@ void testAccessViolation() {
 
 void testConsoleScreenMemory() {
     std::cout << "console screen -s memory\n";
-    std::istringstream in("initialize\nscreen -s m1 100\nscreen -s m1 32\nscreen -s m1 131072\nscreen -s m1 abc\n"
-                          "screen -s m2 256\nexit\nscreen -s m3\nexit\nscreen -s m4 256 extra\nexit\n");
+    std::istringstream in("initialize\nscreen -s m1 100\nscreen -s m1 0\nscreen -s m1 131072\nscreen -s m1 abc\n"
+                          "screen -s m2 256\nexit\nscreen -s m3\nexit\nscreen -s m5 8\nexit\n"
+                          "screen -s m4 256 extra\nexit\n");
     std::ostringstream out;
     Console console(in, out);
     console.run();
@@ -874,7 +893,8 @@ void testConsoleScreenMemory() {
          at = text.find("invalid memory allocation", at + 1)) {
         ++invalid;
     }
-    check(invalid == 4, "sizes that are not a power of 2 in [64, 65536] rejected");
+    check(invalid == 4, "sizes that are not a power of 2 in [1, 65536] rejected");
+    check(text.find("Process name: m5") != std::string::npos, "a size below 64 is accepted");
     check(text.find("Process name: m1") == std::string::npos, "no process made for an invalid size");
     check(text.find("Process name: m2") != std::string::npos, "screen -s with a valid size attaches");
     check(text.find("Process name: m3") != std::string::npos, "screen -s without a size still works");

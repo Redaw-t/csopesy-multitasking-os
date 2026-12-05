@@ -47,10 +47,10 @@ input line ─► tokenize ─► look up command table ─► run handler
 |-------|----------|
 | Any command before `initialize` (except `exit`/`help`) | `Please run "initialize" first.` |
 | Unknown command | `'foo' is not recognized as a command.` |
-| `screen -s p 100` (not a power of 2 in [64, 65536]) | `invalid memory allocation` |
+| `screen -s p 100` (not a power of 2 in [1, 65536]) | `invalid memory allocation` |
 | `screen -c p 256 ""`, 51 instructions, or a malformed one | `invalid command` |
 | `screen -r p` after an access violation | `Process p shut down due to memory access violation error that occurred at 01:53:41. 0x1000 invalid.` |
-| Bad memory value in `config.txt` | `Error: mem-per-frame must be a power of 2 in the range [64, 65536] (got 100).` |
+| Bad memory value in `config.txt` | `Error: mem-per-frame must be a power of 2 in the range [1, 65536] (got 100).` |
 
 ---
 
@@ -77,7 +77,7 @@ READY ──dispatch──► RUNNING ──last instruction──► FINISHED
 ### Slide 5: Address Space
 
 ```text
- process address space [0, size)            size = power of 2 in [64, 65536]
+ process address space [0, size)            size = power of 2 in [1, 65536]
  ┌──────────────────────┬─────────────────────────────────────────────┐
  │ 0x00 – 0x3F          │ 0x40 – size-1                               │
  │ symbol table         │ data for READ / WRITE                       │

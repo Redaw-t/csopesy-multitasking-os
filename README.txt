@@ -52,7 +52,7 @@ process-smi                                     CPU / memory utilization and mem
 vmstat                                          Memory, CPU tick and paging statistics
 exit                                            Quit
 
-Memory sizes are powers of 2 between 64 and 65536 bytes. The backing store is written to
+Memory sizes are powers of 2 between 1 and 65536 bytes. The backing store is written to
 csopesy-backing-store.txt next to config.txt.
 
 See README.md for the full documentation.
